@@ -642,7 +642,7 @@ def build_sy_lens_cards(student, top_beh="", top_ant="", top_loc="", top_session
         "Use <b>structured seating and grouping</b> in each class; avoid forced proximity with identified peer triggers.",
         "Redirect <b>privately and briefly</b> — peer audiences strongly shape adolescent responses to correction.",
         "Teach and rehearse <b>peer conflict and help-seeking scripts</b>; explore phone / social-media conflict that carries over into the school day.",
-        "Where appropriate, support <b>positive peer connection</b> (interest groups, mentoring, shared roles) — belonging is protective.",
+        "Where appropriate, support <b>positive peer connection</b> (interest groups, teacher-supported shared roles) — belonging is protective.",
     ]
     if peer_driven:
         ps.insert(0, "<b>Peer / social factors feature in this student's triggers</b> — make a peer-contact plan a first priority.")
