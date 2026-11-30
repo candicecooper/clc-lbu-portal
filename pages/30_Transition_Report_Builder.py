@@ -2913,7 +2913,7 @@ def _rewrite_without_scores(items, initials):
         try:
             ask = ("Rewrite each of these report sentences so they contain NO scores, numbers, fractions or percentages. "
                    f"Describe the level in words instead (e.g. '{initials} demonstrates a proficient ability to…', "
-                   "'is developing…', 'is secure in…'). Keep the meaning and the next step. Return JSON: "
+                   "'is developing…', 'is secure in…'). Keep the meaning; do not add a next step. Return JSON: "
                    '{"items": [{"name": "<same name>", "text": "<rewritten>"}]}\n\n'
                    + json.dumps([{"name": it["name"], "text": it["text"]} for it in bad]))
             fixed = {str(x.get("name")): str(x.get("text") or "") for x in
@@ -3063,8 +3063,8 @@ def ai_draft(section, initials, ctx):
                   "developing…'. Describe the level of skill in WORDS ONLY — e.g. emerging, developing, consolidating, "
                   "proficient, secure — and any growth from pre to post as improvement in words. Do NOT include any score, "
                   "number, fraction or percentage, and don't quote the band names (Mastered/Developing/Needs improvement). "
-                  "Then give the next step for that skill in Sounds-Write terms (e.g. consolidating the initial code, "
-                  "moving into the extended code, two- and multi-syllable words, automaticity). Use the exact skill names "
+                  "Say ONLY what the student has demonstrated: do NOT include any next step, goal or recommendation "
+                  "(next steps belong in the separate literacy summary). Use the exact skill names "
                   f"given. Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is "
                   "developing…') — never past tense such as 'demonstrated' or 'was able to'. Return JSON: "
                   '{"items": [{"name": "<skill, exactly as given>", "text": "<1-2 sentences>"}]}')
@@ -3089,8 +3089,9 @@ def ai_draft(section, initials, ctx):
                   f"identifying and ordering numbers to 100 and is developing efficient ways to count larger collections' — "
                   "rather than listing the element names or codes again (they're already in the table above). Describe "
                   "the level in words only and any growth from pre to post as improvement in words; don't quote the result "
-                  "labels (Mastered/Developing/Needs improvement). Then give the next step in that big idea's learning "
-                  f"progression. Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is "
+                  "labels (Mastered/Developing/Needs improvement). Say ONLY what the student has demonstrated: do NOT "
+                  "include any next step, goal or recommendation (next steps belong in the separate numeracy summary). "
+                  f"Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is "
                   "developing…') — never past tense. Use the exact big idea names given and only the results given. "
                   "Return JSON: "
                   '{"items": [{"name": "<big idea, exactly as given>", "text": "<2-3 sentences>"}]}')
