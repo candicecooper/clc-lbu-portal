@@ -283,6 +283,9 @@ WOT_ZONE_DESC = {
 RP_OPTIONS = ["Comic Strip Conversations", "Circles (Nurture/Restorative/Community)",
               "Restorative Meetings", "Relational Mapping", "Restorative Conversations",
               "Affective Questioning/Statements"]
+# Relational Mapping stays on the restorative 'flower' image, but it is not completed by the classroom teacher,
+# so it is not offered as a strategy to comment on.
+RP_COMMENT_OPTIONS = [o for o in RP_OPTIONS if o != "Relational Mapping"]
 
 # Restorative 'flower' (from the CLC report template) and each petal, cut from it
 RP_FLOWER_JPG_B64 = (
@@ -2981,14 +2984,15 @@ def is_senior_years(program=None):
 SY_LENS = (
     "This student is in the SENIOR YEARS (SY) program and is moving to, or returning to, a HIGH SCHOOL. Apply a "
     "secondary-school lens and age-respectful language throughout. Frame supports around high school structures: a "
-    "timetable with several subject teachers, moving between classrooms, home group/mentor teacher, year level "
+    "timetable with several subject teachers, moving between classrooms, home group teacher, year level "
     "coordinator, wellbeing leader or student services, SSO support in class, and flexible or modified timetables. "
     "Use secondary terms — e.g. 'break-out space', 'somewhere to retreat to', 'a quiet space in student services', "
-    "'time-out or exit pass', 'check-in with a trusted adult or mentor', 'self-directed regulation strategies', "
+    "'time-out or exit pass', 'check-in with a trusted adult or teacher', 'self-directed regulation strategies', "
     "'movement break', 'headphones', 'personal timetable or task list' — and NEVER primary-school terms such as 'calm "
     "down corner/space', 'calm corner', 'sensory corner', 'brain breaks', 'sticker or reward charts', 'visual "
     "timetable', 'First/Then board', 'carpet time' or 'class teacher'. Emphasise student agency, being involved in "
-    "their own plan, discreet supports that avoid embarrassment in front of peers, and building independence.")
+    "their own plan, discreet supports that avoid embarrassment in front of peers, and building independence. "
+    "Always use the word 'teacher' and NEVER the word 'mentor' (e.g. 'home group teacher', 'a trusted teacher').")
 PRIMARY_LENS = ("This student is in a PRIMARY program (Junior Primary or Primary Years) and is moving to a primary "
                 "school: frame supports around a primary classroom and class teacher, using age-appropriate language.")
 # a last-resort swap of the most common primary terms in SY drafts
@@ -3005,7 +3009,21 @@ SY_TERM_SWAPS = [
 ]
 
 
+def no_mentor(text):
+    """This centre says 'teacher', never 'mentor'."""
+    if not isinstance(text, str) or not text:
+        return text
+    def cap(src, new):
+        return new[0].upper() + new[1:] if src[:1].isupper() else new
+    text = re.sub(r"\bmentor[ -]teachers?\b", lambda m: cap(m.group(0), "teacher" + ("s" if m.group(0).lower().endswith("s") else "")), text, flags=re.I)
+    text = re.sub(r"\bmentoring\b", lambda m: cap(m.group(0), "teacher support"), text, flags=re.I)
+    text = re.sub(r"\bmentors\b", lambda m: cap(m.group(0), "teachers"), text, flags=re.I)
+    text = re.sub(r"\bmentor\b", lambda m: cap(m.group(0), "teacher"), text, flags=re.I)
+    return text
+
+
 def apply_lens_terms(text, program=None):
+    text = no_mentor(text)
     if not text or not (_program_says_sy(program) if program else is_senior_years()):
         return text
     for rx, new in SY_TERM_SWAPS:
@@ -3027,7 +3045,7 @@ def ai_draft(section, initials, ctx):
                   f"it supported {initials}. Return JSON: "
                   '{"items": [{"name": "<strategy, exactly as listed>", "elements": ["<exact element>"], "text": "<2-3 sentences>"}]}')
     elif section == "restorative":
-        prompt = (f"Data about student {initials}:\n{data}\n\nRestorative strategies: {json.dumps(RP_OPTIONS)}\n\n"
+        prompt = (f"Data about student {initials}:\n{data}\n\nRestorative strategies: {json.dumps(RP_COMMENT_OPTIONS)}\n\n"
                   "Choose the restorative strategies (max 4) that the data shows were used to build relational safety and "
                   f"connection or to repair after incidents (e.g. post-incident repair, recovery, student voice, trials). For each, "
                   f"write 2-3 sentences on how it supported {initials}. Return JSON: "
@@ -3105,14 +3123,18 @@ def ai_draft(section, initials, ctx):
                   "1) Who the student is and their behaviour profile: strengths and interests; from the Window of "
                   "Tolerance, the contexts/triggers that move them into the Coping zones and the early warning signs "
                   "(behaviour descriptors) that show it; the behaviours seen, the most common triggers, times, days and "
-                  "places in the incident records, the likely functions of behaviour, and how "
-                  "incidents changed from the first to the second half of the placement (frequency, critical "
-                  "incidents, days since the last incident).\n"
+                  "places in the records, the likely functions of behaviour, and how "
+                  "observable behaviours changed from the first to the second half of the placement (frequency, "
+                  "critical incidents, time since the last one).\n"
                   "2) What helped: the interventions from the Window of Tolerance, support plan strategies and adjustments, "
                   "staff responses, regulation/recovery supports, "
                   "strategy trials and what was learned (including anything that didn't help), and SMARTAR goal progress.\n"
                   "3) Attendance and engagement, then a forward-looking closing on readiness for transition.\n"
                   "Only include points the data supports; skip any that it doesn't. Separate paragraphs with a blank line. "
+                  "WORDING RULES: call day-to-day, non-critical (micro) behaviours 'observable behaviours' and never "
+                  "'incidents' or 'micro incidents'; use the word 'incident' only for genuine critical incidents. Do NOT "
+                  "refer to any individual incident or behaviour by its date (no 'on 12 March', no dates of single events); "
+                  "describe patterns, trends and periods only (e.g. 'in the second half of the placement'). "
                   'Return JSON: {"text": "<paragraphs>"}')
     sy_ = is_senior_years(ctx.get("program"))
     system_ = AI_SYSTEM + " " + (SY_LENS if sy_ else PRIMARY_LENS)
@@ -3125,6 +3147,8 @@ def ai_draft(section, initials, ctx):
         out["items"] = [apply_lens_terms(x, "SY" if sy_ else "PY") if isinstance(x, str) else x for x in out["items"]]
     for k_ in [k for k, v in out.items() if isinstance(v, str)]:
         out[k_] = apply_lens_terms(out[k_], "SY" if sy_ else "PY")
+        if section == "summary":
+            out[k_] = re.sub(r"\bmicro[- ]?(?:incidents?|behaviou?rs?)\b", "observable behaviours", out[k_], flags=re.I)
     for it in out.get("items") or []:                  # no severity anywhere in a draft
         if isinstance(it, dict) and "text" in it:
             it["text"] = _drop_severity(it["text"])
@@ -3174,7 +3198,7 @@ def ai_draft(section, initials, ctx):
     if section == "restorative":
         items = []
         for it in out.get("items") or []:
-            nm = next((r for r in RP_OPTIONS if r.lower() == str(it.get("name", "")).strip().lower()), None)
+            nm = next((r for r in RP_COMMENT_OPTIONS if r.lower() == str(it.get("name", "")).strip().lower()), None)
             if nm and it.get("text"):
                 items.append({"name": nm, "text": str(it["text"]).strip()})
         return {"items": items}
@@ -3310,7 +3334,7 @@ def accept_ai_draft(section):
         st.session_state["tr_ai_added_note"] = "Added to the comments under each big idea — check the wording."
         return
     if section in ("hits", "restorative"):
-        list_key, opts = ("tr_hits", HITS_OPTIONS) if section == "hits" else ("tr_rp", RP_OPTIONS)
+        list_key, opts = ("tr_hits", HITS_OPTIONS) if section == "hits" else ("tr_rp", RP_COMMENT_OPTIONS)
         chosen = list(st.session_state.get(list_key) or [])
         for n_, it in enumerate(d_.get("items") or []):
             if editing and not st.session_state.get(f"tr_aikeep_{section}_{n_}", True):
@@ -3497,6 +3521,15 @@ def goal_stats(tracking):
     return {"counts": counts, "total": total, "pct": pct, "at_or_above": at_or_above,
             "trend": trend, "suggested": suggested,
             "first": min(dates) if dates else None, "last": max(dates) if dates else None}
+
+
+def most_achieved_level(stats, fallback="EXPECTED"):
+    """The Goal Attainment Scale level recorded most often (best level wins a tie); falls back when nothing is tracked."""
+    c = (stats or {}).get("counts") or {}
+    if not (stats or {}).get("total"):
+        return fallback
+    top = max(c.values())
+    return next((l for l in LEVEL_ORDER if c.get(l) == top), fallback)
 
 
 TREND_TEXT = {"improving": "📈 Improving", "declining": "📉 Declining", "stable": "➡️ Stable",
@@ -3988,7 +4021,9 @@ with tab1:
                          "  \n".join(f"*{n}. {t}*" for n, t in enumerate(RP_BLURB_STEPS, start=1)))
             fc2.caption(RP_CITATION)
         ai_draft_box("restorative", INITIALS, placement_start, placement_end)
-        st.multiselect("Restorative strategies used", RP_OPTIONS, key="tr_rp")
+        if "tr_rp" in st.session_state:      # drop Relational Mapping from drafts saved before it was removed
+            st.session_state["tr_rp"] = [x for x in st.session_state["tr_rp"] if x in RP_COMMENT_OPTIONS]
+        st.multiselect("Restorative strategies used", RP_COMMENT_OPTIONS, key="tr_rp")
         for strat in (S("rp", []) or []):
             ri = RP_OPTIONS.index(strat)
             with st.container(border=True):
@@ -4192,12 +4227,12 @@ with tab1:
                     st.markdown(f"**🎯 SMARTAR goal:** {g.get('smartar_goal') or '—'}")
                     st.caption("Goal wording comes from the SMARTAR Goal Builder — edit it there if it needs changing.")
 
-                st.markdown("**Goal Attainment Scale** (from the SMARTAR Goal Builder)")
-                for lvl in LEVEL_ORDER:
-                    desc = g.get(GAS_COLUMN[lvl]) or ""
-                    if desc:
-                        st.markdown(f"<span style='color:{LEVEL_COLOR[lvl]};font-weight:600'>{LEVEL_EMOJI[lvl]} {lvl}</span> — {desc}",
-                                    unsafe_allow_html=True)
+                _most = most_achieved_level(stats, S(f"g_current_{gid}", stats["suggested"]))
+                st.markdown("**Goal Attainment Scale** (the level achieved most often — only this level appears on the report)")
+                _mdesc = g.get(GAS_COLUMN[_most]) or ""
+                st.markdown(f"<span style='color:{LEVEL_COLOR[_most]};font-weight:600'>{LEVEL_EMOJI[_most]} {_most.title()}</span>"
+                            + (f" — {_mdesc}" if _mdesc else " — (no description for this level in the SMARTAR Goal Builder)"),
+                            unsafe_allow_html=True)
                 cur_key = f"tr_g_current_{gid}"
                 if cur_key not in st.session_state:
                     st.session_state[cur_key] = stats["suggested"]
@@ -4216,6 +4251,7 @@ with tab1:
                 "excl": g.get("exclusion_goal") or "", "smartar": g.get("smartar_goal") or "",
                 "gas": {lvl: g.get(GAS_COLUMN[lvl]) or "" for lvl in LEVEL_ORDER},
                 "current": S(f"g_current_{gid}", "EXPECTED"),
+                "most": most_achieved_level(stats, S(f"g_current_{gid}", "EXPECTED")),
                 "stats": stats, "pie": png,
             })
 
@@ -4991,20 +5027,15 @@ def build_docx(rep):
             gas_c = card.cell(2, 0).merge(card.cell(2, 1))
             gh = gas_c.paragraphs[0].add_run("Goal Attainment Scale")
             gh.bold = True; gh.font.size = Pt(9.5)
-            for lvl in LEVEL_ORDER:
+            for lvl in [g.get("most") or g["current"]]:      # only the level achieved most often
                 desc = g["gas"].get(lvl, "")
-                if not desc:
-                    continue
-                is_cur = g["current"] == lvl
                 lp = gas_c.add_paragraph()
                 lp.paragraph_format.space_after = Pt(1)
-                lr = lp.add_run(f"{LEVEL_EMOJI[lvl]} {lvl}"); lr.bold = True; lr.font.size = Pt(9)
+                lr = lp.add_run(f"{LEVEL_EMOJI[lvl]} {lvl.title()}"); lr.bold = True; lr.font.size = Pt(9)
                 lr.font.color.rgb = hex_rgb(LEVEL_COLOR[lvl])
-                dr = lp.add_run(f" — {desc}"); dr.font.size = Pt(9); dr.bold = is_cur
-                if is_cur:
-                    cr = lp.add_run("   ◀ currently achieving"); cr.bold = True; cr.font.size = Pt(8.5)
-                    cr.font.color.rgb = hex_rgb(LEVEL_COLOR[lvl])
-                    shade_par(lp, "E3EFE8")
+                if desc:
+                    dr = lp.add_run(f" — {desc}"); dr.font.size = Pt(9)
+                shade_par(lp, "E3EFE8")
             for c_ in (pic, det, gas_c):
                 for par_ in c_.paragraphs:
                     par_.paragraph_format.space_after = Pt(2)
@@ -5189,8 +5220,9 @@ with tab2:
                 if s_["total"]:
                     c2.write(f"{s_['total']} observations, {fmt_date(s_['first'])} to {fmt_date(s_['last'])}. "
                              f"{s_['at_or_above']}% at Expected or better. {TREND_TEXT[s_['trend']]}")
-            st.write("**Current level:** " + LEVEL_EMOJI[g["current"]] + " " + g["current"]
-                     + (f" — {g['gas'][g['current']]}" if g["gas"].get(g["current"]) else ""))
+            _ml = g.get("most") or g["current"]
+            st.write("**Level achieved most:** " + LEVEL_EMOJI[_ml] + " " + _ml.title()
+                     + (f" — {g['gas'][_ml]}" if g["gas"].get(_ml) else ""))
 
     if "voice" in rep["sections"] and (rep["voice_text"].strip() or rep["voice_files"]):
         st.markdown("#### Student Voice and Agency")
