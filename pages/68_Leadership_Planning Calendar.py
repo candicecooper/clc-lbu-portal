@@ -125,6 +125,13 @@ AUDIENCES = [
     "JP team", "PY team", "SY team", "Admin", "External partners",
 ]
 
+# Individual people offered in "Who's involved" — edit this list as staff change.
+# Any other name can be typed straight into the box and is remembered for next time.
+STAFF_NAMES = [
+    "Candice", "Annette", "Ben Selga", "Ben Sutton", "Brenton", "Caitie",
+    "Jacqui", "Vinnie", "Bonnie", "Naomi", "Roisin", "Susan Furga",
+]
+
 NO_TIME = "—"
 TIME_SLOTS = [NO_TIME] + [
     f"{h:02d}:{m:02d}" for h in range(7, 19) for m in (0, 15, 30, 45)
@@ -481,7 +488,7 @@ def build_csv(events: list[dict]) -> bytes:
 # ══════════════════════════════════════════════════════════════════════════════
 DRAFT_TABLE = "leadership_planning_drafts"
 FIELDS = ["title", "etype", "status", "sdate", "edate", "stime", "etime", "lmode",
-          "loc", "aud", "lead", "summary", "next", "owner", "by"]
+          "loc", "aud", "audx", "lead", "summary", "next", "owner", "by"]
 
 try:
     from zoneinfo import ZoneInfo
@@ -578,7 +585,8 @@ def _defaults(ex: dict) -> dict:
         "etime": ex.get("end_time") if ex.get("end_time") in TIME_SLOTS else NO_TIME,
         "lmode": ex.get("location_mode") if ex.get("location_mode") in LOCATION_MODES else LOCATION_MODES[0],
         "loc": ex.get("location") or "",
-        "aud": [a.strip() for a in (ex.get("audience") or "").split(",") if a.strip() in AUDIENCES],
+        "aud": _split_people(ex.get("audience")),
+        "audx": "",
         "lead": ex.get("lead") or "",
         "summary": ex.get("summary") or "",
         "next": ex.get("next_action") or "",
@@ -603,7 +611,7 @@ def _clean_draft_values(data: dict, base: dict) -> dict:
         elif k == "lmode" and v not in LOCATION_MODES:
             continue
         elif k == "aud":
-            v = [a for a in (v or []) if a in AUDIENCES]
+            v = [str(a).strip() for a in (v or []) if str(a).strip()]
         vals[k] = v
     return vals
 
@@ -628,6 +636,56 @@ def _init_form(prefix: str, ex: dict, draft: dict | None):
     for k, v in vals.items():
         st.session_state[f"{prefix}_{k}"] = v
     st.session_state[f"{prefix}_init"] = True
+
+
+def _split_people(value) -> list[str]:
+    if isinstance(value, list):
+        items = value
+    else:
+        items = (value or "").split(",")
+    out = []
+    for a in items:
+        a = str(a).strip()
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
+def _merge_people(selected, extra) -> list[str]:
+    return _split_people(list(selected or []) + _split_people(extra or ""))
+
+
+def _who_options(selected: list[str]) -> list[str]:
+    """Groups, then staff, then any names used before, then anything already chosen."""
+    opts = list(AUDIENCES)
+    for n in STAFF_NAMES + sorted(st.session_state.get("lp_known_people", set())) + list(selected or []):
+        if n and n not in opts:
+            opts.append(n)
+    return opts
+
+
+try:
+    import inspect as _inspect
+    _MS_NEW_OPTS = "accept_new_options" in _inspect.signature(st.multiselect).parameters
+except Exception:
+    _MS_NEW_OPTS = False
+
+
+def _who_picker(prefix: str, autosave):
+    key = f"{prefix}_aud"
+    current = _split_people(st.session_state.get(key))
+    st.session_state[key] = current
+    if _MS_NEW_OPTS:
+        st.multiselect("Who's involved", _who_options(current), key=key, on_change=autosave,
+                       accept_new_options=True,
+                       placeholder="Pick groups or staff, or type a name and press Enter",
+                       help="Choose groups (e.g. All staff) and/or individual people. "
+                            "Type any other name and press Enter to add it.")
+    else:  # older Streamlit: pick from the list, type extra names below
+        st.multiselect("Who's involved", _who_options(current), key=key, on_change=autosave,
+                       placeholder="Pick groups or staff")
+        st.text_input("Other names", key=f"{prefix}_audx", on_change=autosave,
+                      placeholder="e.g. Catherine Dinos, presenter from LBU office (comma-separated)")
 
 
 @_fragment
@@ -664,7 +722,8 @@ def render_event_form(prefix: str, existing: dict | None = None, draft: dict | N
                   placeholder="e.g. Staff room, LBU head office, Teams link to follow")
 
     c1, c2 = st.columns([2, 1])
-    c1.multiselect("Who's involved", AUDIENCES, key=f"{prefix}_aud", on_change=autosave)
+    with c1:
+        _who_picker(prefix, autosave)
     c2.text_input("Lead / facilitator", key=f"{prefix}_lead", on_change=autosave)
 
     st.text_area("Summary details", key=f"{prefix}_summary", height=110, on_change=autosave,
@@ -715,7 +774,7 @@ def render_event_form(prefix: str, existing: dict | None = None, draft: dict | N
             "end_time": None if v["etime"] == NO_TIME else v["etime"],
             "location_mode": v["lmode"],
             "location": (v["loc"] or "").strip() or None,
-            "audience": ", ".join(v["aud"] or []) or None,
+            "audience": ", ".join(_merge_people(v["aud"], v.get("audx"))) or None,
             "lead": (v["lead"] or "").strip() or None,
             "summary": (v["summary"] or "").strip() or None,
             "next_action": (v["next"] or "").strip() or None,
@@ -1914,6 +1973,12 @@ elif err:
     st.stop()
 
 drafts = load_drafts()
+_known = set()
+for _r in events:
+    for _n in _split_people(_r.get("audience")):
+        if _n not in AUDIENCES and _n not in STAFF_NAMES:
+            _known.add(_n)
+st.session_state["lp_known_people"] = _known
 _flash = st.session_state.pop("lp_flash", None)
 if _flash:
     st.success(_flash)
