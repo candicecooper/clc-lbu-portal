@@ -228,7 +228,7 @@ BLURB = {
                  "accurately) and making meaning from texts (comprehending language). The ability to read is "
                  "fundamental to students' learning, their development of broader literacy skills and their future "
                  "success. Our reading focus within Learning Centres has been on supporting the development of "
-                 "vocabulary, linguistics, and phonics."),
+                 "vocabulary, linguistics and phonics."),
     "vocab": ("The Word Aware program is an evidence-based, structured approach to promote language development in "
               "children of all abilities. The following results reveal vocabulary progress."),
     "sounds_write": ("Sounds-Write is a linguistic phonics program that uses an evidence-based and highly effective "
@@ -2715,7 +2715,7 @@ WOT_AI_MEANING = {
 
 def wot_for_ai():
     """The student's Window of Tolerance (as pulled into this report, else the latest in the WoT Builder), labelled so
-    the AI reads Context as triggers, Behaviour descriptors as early warning signs, and Interventions as what helps."""
+    the AI reads Context as triggers, Behaviour descriptors as early warning signs and Interventions as what helps."""
     wot = st.session_state.get("tr_wot")
     if not wot and st.session_state.get("_tr_student"):
         try:
@@ -2791,6 +2791,48 @@ def bst_context(initials, report_start=None, report_end=None):
 _GROQ_MODEL_CHAIN = ["openai/gpt-oss-120b", "qwen/qwen3.6-27b", "llama-3.3-70b-versatile"]
 
 
+_NO_OXFORD = re.compile(r",(\s+(?:and|And)\b)")
+def no_comma_before_and(text):
+    """House style: no comma before 'and'."""
+    if not isinstance(text, str):
+        return text
+    return _NO_OXFORD.sub(r"\1", text)
+
+def _strip_docx_oxford(doc):
+    """Remove commas before 'and' in every paragraph run of a python-docx Document."""
+    def _paras(d):
+        for p in d.paragraphs: yield p
+        for t in d.tables:
+            for row in t.rows:
+                for c in row.cells:
+                    for p in c.paragraphs: yield p
+    try:
+        for p in _paras(doc):
+            for r in p.runs:
+                if ", and" in r.text or ", And" in r.text:
+                    r.text = no_comma_before_and(r.text)
+            full = p.text
+            if re.search(r",\s+and\b", full) and len(p.runs) > 1:
+                # comma and 'and' split across runs
+                for i in range(len(p.runs) - 1):
+                    if p.runs[i].text.rstrip().endswith(",") and p.runs[i+1].text.lstrip().lower().startswith("and"):
+                        p.runs[i].text = p.runs[i].text.rstrip()[:-1] + p.runs[i].text[len(p.runs[i].text.rstrip()):]
+    except Exception:
+        pass
+
+
+_NEXT_STEP_RX = re.compile(r"\b(next steps?|next,|the next (?:step|focus|stage)|to progress|to move forward|"
+                           r"should (?:now )?(?:be|focus|work|practi[sc]e)|would benefit|will benefit|"
+                           r"could (?:now )?(?:focus|work|practi[sc]e|extend)|needs? to (?:practi[sc]e|focus|work on|develop)|"
+                           r"continue to (?:practi[sc]e|develop|work|build)|ready (?:for|to be introduced))", re.I)
+def strip_next_steps(text):
+    """Keep only the sentences describing what has been demonstrated."""
+    if not isinstance(text, str) or not _NEXT_STEP_RX.search(text):
+        return text
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    keep = [x for x in parts if not _NEXT_STEP_RX.search(x)]
+    return " ".join(keep) if keep else text
+
 def groq_ai_call(prompt, max_tokens=1200, temperature=0.2, system=None):
     api_key = _secret("GROQ_API_KEY", "groq.api_key")
     if not api_key:
@@ -2817,7 +2859,7 @@ def groq_ai_call(prompt, max_tokens=1200, temperature=0.2, system=None):
                 if not content:
                     last_err = RuntimeError(f"{model} returned an empty reply")
                     break                                 # try the next model
-                return content
+                return no_comma_before_and(content)
             except Exception as e:
                 last_err = e
                 if "413" in str(e) or "too large" in str(e).lower():
@@ -2828,7 +2870,7 @@ def groq_ai_call(prompt, max_tokens=1200, temperature=0.2, system=None):
 
 
 def _parse_json(raw):
-    """JSON from a model reply. Copes with code fences, raw line breaks inside strings, and — when there is no
+    """JSON from a model reply. Copes with code fences, raw line breaks inside strings and — when there is no
     JSON at all — keeps the plain text as {"text": ...} so a written answer isn't lost."""
     raw = (raw or "").replace("```json", "").replace("```", "").strip()
     s_, e_ = raw.find("{"), raw.rfind("}")
@@ -2853,7 +2895,8 @@ def _text_from(out):
     return strs[0].strip() if strs else ("\n\n".join(lists[0]) if lists else "")
 
 
-AI_SYSTEM = ("You write sections of student reports for Cowandilla Learning Centre, a trauma-informed alternative "
+AI_SYSTEM = (
+    "Style rule: never place a comma before the word 'and' (no Oxford comma). ""You write sections of student reports for Cowandilla Learning Centre, a trauma-informed alternative "
              "education setting using the Berry Street Education Model (BSEM) and restorative practice. Write in "
              "Australian English, third person, warm, professional and strengths-based. Refer to the student ONLY by "
              "the initials given. Use ONLY facts in the data provided — never invent events, numbers, people or "
@@ -2985,13 +3028,13 @@ SY_LENS = (
     "This student is in the SENIOR YEARS (SY) program and is moving to, or returning to, a HIGH SCHOOL. Apply a "
     "secondary-school lens and age-respectful language throughout. Frame supports around high school structures: a "
     "timetable with several subject teachers, moving between classrooms, home group teacher, year level "
-    "coordinator, wellbeing leader or student services, SSO support in class, and flexible or modified timetables. "
+    "coordinator, wellbeing leader or student services, SSO support in class and flexible or modified timetables. "
     "Use secondary terms — e.g. 'break-out space', 'somewhere to retreat to', 'a quiet space in student services', "
     "'time-out or exit pass', 'check-in with a trusted adult or teacher', 'self-directed regulation strategies', "
     "'movement break', 'headphones', 'personal timetable or task list' — and NEVER primary-school terms such as 'calm "
     "down corner/space', 'calm corner', 'sensory corner', 'brain breaks', 'sticker or reward charts', 'visual "
     "timetable', 'First/Then board', 'carpet time' or 'class teacher'. Emphasise student agency, being involved in "
-    "their own plan, discreet supports that avoid embarrassment in front of peers, and building independence. "
+    "their own plan, discreet supports that avoid embarrassment in front of peers and building independence. "
     "Always use the word 'teacher' and NEVER the word 'mentor' (e.g. 'home group teacher', 'a trusted teacher').")
 PRIMARY_LENS = ("This student is in a PRIMARY program (Junior Primary or Primary Years) and is moving to a primary "
                 "school: frame supports around a primary classroom and class teacher, using age-appropriate language.")
@@ -3062,7 +3105,7 @@ def ai_draft(section, initials, ctx):
                   f"the student's initials, e.g. '{initials} demonstrates a proficient ability to blend…' or '{initials} is "
                   "developing…'. Describe the level of skill in WORDS ONLY — e.g. emerging, developing, consolidating, "
                   "proficient, secure — and any growth from pre to post as improvement in words. Do NOT include any score, "
-                  "number, fraction or percentage, and don't quote the band names (Mastered/Developing/Needs improvement). "
+                  "number, fraction or percentage and don't quote the band names (Mastered/Developing/Needs improvement). "
                   "Say ONLY what the student has demonstrated: do NOT include any next step, goal or recommendation "
                   "(next steps belong in the separate literacy summary). Use the exact skill names "
                   f"given. Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is "
@@ -3072,12 +3115,12 @@ def ai_draft(section, initials, ctx):
         prompt = (f"Literacy assessment results for student {initials}:\n{data}\n\n"
                   "Write the Literacy summary for the report, covering Word Aware (vocabulary) and Sounds-Write "
                   "(phonics), as two short paragraphs (about 120-180 words in total):\n"
-                  "1) The student's current literacy ability: vocabulary, and phonics skills (blending, segmenting, phoneme "
+                  "1) The student's current literacy ability: vocabulary and phonics skills (blending, segmenting, phoneme "
                   "manipulation, code knowledge, non-word reading) — strengths first, then the areas still developing, "
                   "and the growth from pre to post where both scores exist.\n"
                   "2) Start with 'Next steps:' — the next progression in the student's learning: what to teach next in "
                   "Sounds-Write and in Word Aware vocabulary, concrete enough for the next teacher to act on.\n"
-                  "Describe ability in words, not scores or percentages, and don't list the skill names as a list. "
+                  "Describe ability in words, not scores or percentages and don't list the skill names as a list. "
                   f"Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is developing…') — "
                   "never past tense. "
                   "Only use the results given; if a skill wasn't assessed, don't comment on it. Separate the paragraphs "
@@ -3097,13 +3140,15 @@ def ai_draft(section, initials, ctx):
                   '{"items": [{"name": "<big idea, exactly as given>", "text": "<2-3 sentences>"}]}')
     elif section == "numeracy":
         prompt = (f"Big Ideas in Number (BIiN) assessment results for student {initials}:\n{data}\n\n"
-                  "Write the Numeracy summary for the report as two short paragraphs (about 120-180 words in total):\n"
+                  "Write the Numeracy summary for the report as two paragraphs (about 80-120 words for the first and 100-150 for the next steps):\n"
                   "1) The student's current numeracy ability across the big ideas assessed (trusting the count, place "
                   "value, multiplicative thinking, partitioning as relevant) — strengths first, then what is still "
-                  "developing, and growth from pre to post where both results exist.\n"
-                  "2) Start with 'Next steps:' — the next progression in the student's number learning, concrete "
-                  "enough for the next teacher to act on.\n"
-                  "Describe what the student can do in plain words rather than listing element names or codes, and don't "
+                  "developing and growth from pre to post where both results exist.\n"
+                  "2) Start with 'Next steps:' — elaborate on the next progression in the student's number learning "
+                  "in detail: for each big idea still developing say what to teach next, the skills or strategies to "
+                  "build, and the kind of activities or representations to use, concrete enough for the next teacher "
+                  "to act on (about 100-150 words for this paragraph).\n"
+                  "Describe what the student can do in plain words rather than listing element names or codes and don't "
                   "quote the result labels. "
                   f"Write in the PRESENT tense throughout (e.g. '{initials} demonstrates…', '{initials} is developing…') — "
                   "never past tense. "
@@ -3115,7 +3160,7 @@ def ai_draft(section, initials, ctx):
                   "in place before and in the first weeks (e.g. relationship building, visual supports, timetable/attendance "
                   "build-up), teaching strategies that worked, early warning signs to watch for and how to respond, known "
                   "triggers/times/places to plan around, regulation and recovery supports, restorative repair after incidents, "
-                  "strategy trials that worked (and any that made things harder, to avoid), and continuing the SMARTAR goals. "
+                  "strategy trials that worked (and any that made things harder, to avoid) and continuing the SMARTAR goals. "
                   "Each recommendation is one or two sentences, starting with an action verb. Return JSON: "
                   '{"items": ["<recommendation>", "..."]}')
     else:
@@ -3124,12 +3169,12 @@ def ai_draft(section, initials, ctx):
                   "1) Who the student is and their behaviour profile: strengths and interests; from the Window of "
                   "Tolerance, the contexts/triggers that move them into the Coping zones and the early warning signs "
                   "(behaviour descriptors) that show it; the behaviours seen, the most common triggers, times, days and "
-                  "places in the records, the likely functions of behaviour, and how "
+                  "places in the records, the likely functions of behaviour and how "
                   "observable behaviours changed from the first to the second half of the placement (frequency, "
                   "critical incidents, time since the last one).\n"
                   "2) What helped: the interventions from the Window of Tolerance, support plan strategies and adjustments, "
                   "staff responses, regulation/recovery supports, "
-                  "strategy trials and what was learned (including anything that didn't help), and SMARTAR goal progress.\n"
+                  "strategy trials and what was learned (including anything that didn't help) and SMARTAR goal progress.\n"
                   "3) Attendance and engagement, then a forward-looking closing on readiness for transition.\n"
                   "Only include points the data supports; skip any that it doesn't. Separate paragraphs with a blank line. "
                   "WORDING RULES: call day-to-day, non-critical (micro) behaviours 'observable behaviours' and never "
@@ -3150,6 +3195,10 @@ def ai_draft(section, initials, ctx):
         out[k_] = apply_lens_terms(out[k_], "SY" if sy_ else "PY")
         if section == "summary":
             out[k_] = re.sub(r"\bmicro[- ]?(?:incidents?|behaviou?rs?)\b", "observable behaviours", out[k_], flags=re.I)
+    if section in ("sw", "biin"):                     # table comments: what is demonstrated only
+        for it in out.get("items") or []:
+            if isinstance(it, dict) and isinstance(it.get("text"), str):
+                it["text"] = strip_next_steps(it["text"])
     for it in out.get("items") or []:                  # no severity anywhere in a draft
         if isinstance(it, dict) and "text" in it:
             it["text"] = _drop_severity(it["text"])
@@ -3644,7 +3693,7 @@ def snapshot():
 
 def personalise(rep_, initials, preferred, full_name, school):
     """Finalised copy: every whole-word use of the student's initials (including pulled SMARTAR goals and
-    Window of Tolerance text, and "SD's") becomes the name chosen at finalising. Cover and footer use the
+    Window of Tolerance text and "SD's") becomes the name chosen at finalising. Cover and footer use the
     full name. Never saved anywhere — built only for the download."""
     rx = re.compile(r"(?<![A-Za-z])" + re.escape(initials) + r"(?![A-Za-z])")
     skip = {"initials", "type", "sections", "program", "pie", "id", "archived_at", "first", "last",
@@ -3984,7 +4033,7 @@ with tab1:
                 )
                 st.session_state[f"tr_biin{bi}_latest"] = ed[["Pre", "Post"]].fillna("").to_dict("records")
                 st.text_area(f"Comments — {big_idea}", key=f"tr_biin_c_{bi}", height=90,
-                             placeholder=f"What the student can do in {big_idea.lower()}, and what's next…")
+                             placeholder=f"What the student can do in {big_idea.lower()} and what's next…")
         ai_draft_box("biin", INITIALS, placement_start, placement_end)
         st.markdown("**Numeracy summary — Big Ideas in Number**")
         st.caption("The student's current numeracy ability and the next progression in their learning.")
@@ -4104,7 +4153,7 @@ with tab1:
                     "Window of Tolerance Builder, or type the profile below.")
 
         st.text_area("Regulation Profile Summary", key="tr_regulation", height=130,
-                     placeholder="Describe typical arousal patterns, triggers, and effective co-regulation strategies...")
+                     placeholder="Describe typical arousal patterns, triggers and effective co-regulation strategies...")
         st.markdown("---")
 
     if inc("smartar"):
@@ -4266,7 +4315,7 @@ with tab1:
     # ── STUDENT VOICE ─────────────────────────────────────────────
     if inc("voice"):
         st.subheader("🗣️ Student Voice and Agency")
-        st.caption(VOICE_BLURB + " Type it in, pull it from the Behaviour Support plan, and/or upload a photo of the "
+        st.caption(VOICE_BLURB + " Type it in, pull it from the Behaviour Support plan and/or upload a photo of the "
                    "student's writing or a document.")
         st.button("📥 Pull student voice from the Behaviour Support plan", key="tr_voice_pull",
                   on_click=pull_student_voice, args=(INITIALS,))
@@ -4308,7 +4357,7 @@ with tab1:
         st.subheader("📝 Overall Progress Summary")
         ai_draft_box("summary", INITIALS, placement_start, placement_end)
         st.text_area("Overall Progress Summary", key="tr_summary", height=150, label_visibility="collapsed",
-                     placeholder="Summarise key achievements, challenges, and demonstrated growth...")
+                     placeholder="Summarise key achievements, challenges and demonstrated growth...")
     # ── APPENDICES (optional, any report type) ───────────────────────────────
     st.markdown("---")
     st.subheader("📎 Appendices (optional)")
@@ -4498,7 +4547,7 @@ def build_docx(rep):
         pPr.append(shd)
 
     def keep_together(tbl, with_next_rows=True):
-        """No row splits across a page, and (optionally) every row stays with the next — keeps a goal card whole."""
+        """No row splits across a page and (optionally) every row stays with the next — keeps a goal card whole."""
         rows_ = tbl.rows
         for ri_, row_ in enumerate(rows_):
             trPr = row_._tr.get_or_add_trPr()
@@ -5094,6 +5143,7 @@ def build_docx(rep):
     fr.font.color.rgb = RGBColor(0x88, 0x88, 0x88)
 
     buf = BytesIO()
+    _strip_docx_oxford(doc)
     doc.save(buf)
     return buf.getvalue()
 
