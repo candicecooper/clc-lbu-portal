@@ -3349,6 +3349,9 @@ def run_ai_draft(section, initials, report_start, report_end):
 
 def _append(key, text):
     cur = (st.session_state.get(key) or "").strip()
+    if st.session_state.get("_tr_replace"):          # user chose "Replace existing text"
+        st.session_state[key] = text.strip()
+        return
     st.session_state[key] = (cur + "\n\n" + text).strip() if cur else text
 
 
@@ -3356,6 +3359,15 @@ def accept_ai_draft(section):
     """Add (or add the edited version of) a draft to the report fields."""
     d_ = st.session_state.get(f"tr_ai_{section}") or {}
     editing = st.session_state.get(f"tr_aiedit_{section}")
+    st.session_state["_tr_replace"] = (st.session_state.get(f"tr_aimode_{section}", "Replace existing text")
+                                       == "Replace existing text")
+    try:
+        _accept_ai_draft_inner(section, d_, editing)
+    finally:
+        st.session_state["_tr_replace"] = False
+
+
+def _accept_ai_draft_inner(section, d_, editing):
     if section == "sw":
         rows = [dict(r) for r in (st.session_state.get("tr_sw_latest") or st.session_state.get("tr_sw_base") or
                                   [{"Pre": "", "Post": "", "Summary": ""} for _ in SOUNDS_WRITE])]
@@ -3476,8 +3488,12 @@ def ai_draft_box(section, initials, report_start, report_end):
                              label_visibility="collapsed")
             elif d_.get("text"):
                 st.markdown("\n\n".join(f"*{ln_.strip()}*" for ln_ in d_["text"].split("\n") if ln_.strip()))
+        st.radio("When adding this draft", ["Replace existing text", "Add after existing text"],
+                 key=f"tr_aimode_{section}", horizontal=True,
+                 help="Replace swaps any text already in this part of the report for the new draft. "
+                      "Add keeps the existing text and puts the draft after it.")
         b1, b2, b3 = st.columns(3)
-        b1.button("✅ Add edited version" if editing else "✅ Add to report", key=f"tr_aiadd_{section}", type="primary",
+        b1.button("✅ Use edited version" if editing else "✅ Use this draft", key=f"tr_aiadd_{section}", type="primary",
                   on_click=accept_ai_draft, args=(section,), use_container_width=True)
         if not editing:
             b2.button("✏️ Edit first", key=f"tr_aiedt_{section}", on_click=edit_ai_draft, args=(section,),
