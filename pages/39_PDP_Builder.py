@@ -239,10 +239,12 @@ def trim(text: str, max_chars: int):
     marker = "\n\n[… middle trimmed to fit the free-tier limit …]\n\n"
     return text[:head] + marker + text[-tail:], True
 
-# (model, max_output_tokens, input_char_budget) — 8B has a smaller per-minute window
+# (model, max_output_tokens, input_char_budget).
+# Groq moved the Llama models to Enterprise-only, so the free tier now uses the
+# OpenAI open-source models. The larger one is tried first, the smaller as fallback.
 GROQ_MODELS = [
-    ("llama-3.3-70b-versatile", 2500, 26000),
-    ("llama-3.1-8b-instant", 1400, 11000),
+    ("openai/gpt-oss-120b", 2500, 24000),
+    ("openai/gpt-oss-20b", 1800, 14000),
 ]
 
 def groq_json(system: str, user: str) -> dict:
@@ -267,8 +269,10 @@ def groq_json(system: str, user: str) -> dict:
         except Exception as ex:
             last_err = ex
             msg = str(ex).lower()
-            if any(t in msg for t in ("rate_limit", "429", "413", "request too large", "tokens per")):
-                continue  # limit hit on this model — try the next (smaller) one
+            if any(t in msg for t in ("rate_limit", "429", "413", "request too large", "tokens per",
+                                       "model_not_found", "does not exist", "do not have access",
+                                       "404", "decommission")):
+                continue  # limit/availability issue on this model — try the next one
             raise
     raise last_err
 
