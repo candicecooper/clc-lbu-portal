@@ -559,6 +559,8 @@ def plan_to_markdown() -> str:
     md.append(f"**Leader — 6 months:** {g('w_ref_ldr6','')}")
     md.append(f"**Employee — 12 months:** {g('w_ref_emp12','')}")
     md.append(f"**Leader — 12 months:** {g('w_ref_ldr12','')}")
+    if g("w_2027_goals", ""):
+        md.append(f"\n## Planning for 2027\n{g('w_2027_goals','')}")
     return "\n".join(md)
 
 def build_docx() -> bytes:
@@ -750,6 +752,11 @@ def build_docx() -> bytes:
             sig = cc.add_paragraph(); sig.paragraph_format.space_before = Pt(14)
             _run(sig, "Signature: ______________________   Date: __________", size=8.5, color=GREY)
         gap()
+
+    if g("w_2027_goals", ""):
+        band("PLANNING FOR 2027")
+        prompts(["Emerging goals and focus for next year, from the 12-month review."])
+        box([(None, g("w_2027_goals", ""))])
 
     buf = io.BytesIO(); doc.save(buf); return buf.getvalue()
 
@@ -974,6 +981,13 @@ r2.text_area("Leader summary — 6 months", key="w_ref_ldr6", height=90)
 r3, r4 = st.columns(2)
 r3.text_area("Employee summary — 12 months", key="w_ref_emp12", height=90)
 r4.text_area("Leader summary — 12 months", key="w_ref_ldr12", height=90)
+
+# ── PLANNING FOR 2027 ─────────────────────────────────────────────────────────
+st.markdown("## 📅 Planning for 2027")
+st.caption("Emerging goals and focus for next year — drawn from the 12-month review conversation")
+st.text_area("Emerging goals and focus for 2027", key="w_2027_goals", height=120,
+             placeholder="New goals, focus areas and aspirations to carry into next year's PDP. "
+                         "Add the 12-month transcript above and this fills from the conversation.")
 
 st.divider()
 
