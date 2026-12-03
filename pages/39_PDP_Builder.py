@@ -1,5 +1,5 @@
 from theme import apply_clc_theme
-from auth import require_auth, logout_button, get_staff_name
+from confidential_auth import require_confidential_auth, confidential_logout_button
 import streamlit as st
 from supabase import create_client, Client
 from datetime import datetime, date
@@ -11,8 +11,9 @@ import os
 st.set_page_config(page_title="CLC PDP Builder", page_icon="🎯", layout="wide",
                    initial_sidebar_state="collapsed")
 apply_clc_theme()
-require_auth("PDP Builder", "🎯")
-logout_button("sidebar")
+# Confidential/leadership gate — same password wall as the Leadership page.
+require_confidential_auth("PDP Builder", "🎯")
+confidential_logout_button("sidebar")
 
 TEAL = "#1A7A7A"
 AMBER = "#C8760A"
@@ -26,31 +27,14 @@ st.sidebar.markdown(
     unsafe_allow_html=True
 )
 
-# ── Admin gate (matches auth.py is_portal_admin pattern) ──────────────────────
-def require_portal_admin(message="The PDP Builder is in the leadership area."):
-    try:
-        admin_pw = st.secrets.get("ADMIN_PASSWORD", "")
-    except Exception:
-        admin_pw = os.environ.get("ADMIN_PASSWORD", "")
-    admin_pw = (admin_pw or "").strip()
-    if st.session_state.get("is_portal_admin"):
-        return True
-    st.warning(f"🔒 {message}")
-    if not admin_pw:
-        st.error("No ADMIN_PASSWORD is set in this app's secrets, so the page can't be unlocked. "
-                 "Add ADMIN_PASSWORD in the Render service's Environment settings, then redeploy.")
-        st.stop()
-    entered = st.text_input("Admin password", type="password", key="pdp_admin_pw")
-    if st.button("Unlock", type="primary", key="pdp_admin_btn"):
-        if entered.strip() == admin_pw:
-            st.session_state.is_portal_admin = True
-            st.rerun()
-        else:
-            st.error("Incorrect admin password.")
-    st.stop()
-    return False
-
-require_portal_admin()
+# confidential_auth doesn't export get_staff_name; provide a safe fallback so the
+# saved-plan / draft labelling keeps working without a hard dependency on it.
+def get_staff_name() -> str:
+    for k in ("staff_name", "confidential_name", "user_name", "name"):
+        v = st.session_state.get(k, "")
+        if v:
+            return str(v)
+    return ""
 
 # ── Supabase ──────────────────────────────────────────────────────────────────
 @st.cache_resource
