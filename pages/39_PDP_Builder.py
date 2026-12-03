@@ -81,6 +81,7 @@ FIELD_KEYS = [
     "w_wb_goal", "w_wb_actions", "w_wb_r6", "w_wb_r12",
     "w_cultural_commitment",
     "w_ref_emp6", "w_ref_ldr6", "w_ref_emp12", "w_ref_ldr12",
+    "w_2027_goals",
 ]
 ADD_KEYS = [wk + "__add" for wk in KEY_MAP.values()]
 # Every key whose value is part of the plan and must survive reruns
@@ -379,22 +380,27 @@ def section_baseline() -> dict:
         "career": sect("w_career_goal", "w_career_actions"),
         "wellbeing": sect("w_wb_goal", "w_wb_actions"),
         "cultural": sect("w_cultural_commitment"),
+        "planning2027": sect("w_2027_goals"),
     }
 
 def add_meeting(baseline: dict, transcript: str, principles: str) -> dict:
     system = (
         "You are given (A) a staff member's EXISTING PDP content for each section, and (B) a transcript of a "
-        "development conversation about that plan. For EACH section, write an EXTENSION that builds on and "
+        "development conversation about that plan (this may be a 12-month review that also looks ahead to next "
+        "year). For EACH of goal1, goal2, career, wellbeing and cultural, write an EXTENSION that builds on and "
         "deepens the existing content using what was discussed — adding specific detail, examples, actions, "
-        "progress, timeframes, evidence or nuance that enrich and extend the existing goal. This should make "
-        "the goal more detailed and concrete. Do NOT restate the existing content; write the ADDITIONAL "
-        "detail that extends it, so it reads naturally as a continuation. Also fold in any genuinely new "
-        "points the conversation raised for that section. If the conversation adds nothing for a section, "
-        "return an empty string for it. Ground everything in the transcript; never invent. First person, "
-        "Australian English, warm and practical, 1-4 sentences each. "
+        "progress, timeframes, evidence or nuance that enrich and extend the existing goal. Do NOT restate the "
+        "existing content; write the ADDITIONAL detail that extends it, so it reads naturally as a continuation. "
+        "Also fold in any genuinely new points the conversation raised for that section. If the conversation "
+        "adds nothing for a section, return an empty string for it. "
+        "SEPARATELY, for 'planning2027', synthesise the NEW goals, focus areas and aspirations the person "
+        "discussed for 2027 / next year — written as clear forward-looking goals to carry into next year's "
+        "plan, as a short set of points. If existing 2027 content is given, incorporate and extend it without "
+        "duplicating. If no future/2027 planning was discussed, return an empty string. "
+        "Ground everything in the transcript; never invent. First person, Australian English, warm and "
+        "practical, 1-4 sentences each (planning2027 may be a little longer). "
         f"Where natural, connect to the 4 areas of impact ({AREAS_OF_IMPACT}) and guiding principles: {principles}. "
-        "Sections: goal1, goal2, career, wellbeing, cultural. "
-        'Return ONLY JSON: {"additions":{"goal1":"","goal2":"","career":"","wellbeing":"","cultural":""}}'
+        'Return ONLY JSON: {"additions":{"goal1":"","goal2":"","career":"","wellbeing":"","cultural":"","planning2027":""}}'
     )
     existing = "\n".join(f"[{k}] {v if v else '(empty)'}" for k, v in baseline.items())
     user = "EXISTING PDP CONTENT BY SECTION:\n" + existing + "\n\nCONVERSATION TRANSCRIPT:\n" + transcript
@@ -405,6 +411,9 @@ def apply_additions(parsed: dict):
     for sect, wk in SECTION_MAIN.items():
         if additions.get(sect):
             st.session_state[wk + "__add"] = additions[sect]
+    # Planning for 2027 is a new forward-looking section — fill it directly (not amber).
+    if additions.get("planning2027"):
+        st.session_state["w_2027_goals"] = additions["planning2027"]
 
 # ── Save / load / export ──────────────────────────────────────────────────────
 def collect_plan() -> dict:
