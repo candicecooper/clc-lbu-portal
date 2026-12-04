@@ -81,11 +81,21 @@ FIELD_KEYS = [
     "w_wb_goal", "w_wb_actions", "w_wb_r6", "w_wb_r12",
     "w_cultural_commitment",
     "w_ref_emp6", "w_ref_ldr6", "w_ref_emp12", "w_ref_ldr12",
-    "w_2027_goals",
+    "w_2027_goals", "w_review_date",
 ]
 ADD_KEYS = [wk + "__add" for wk in KEY_MAP.values()]
 # Every key whose value is part of the plan and must survive reruns
-PLAN_KEYS = FIELD_KEYS + ADD_KEYS + ["w_cultural_focus"]
+PLAN_KEYS = FIELD_KEYS + ADD_KEYS + ["w_cultural_focus", "w_stage"]
+
+# ── Review stages ─────────────────────────────────────────────────────────────
+STAGE_START = "Start of year (set the goals)"
+STAGE_6M = "6-month review"
+STAGE_12M = "12-month review"
+STAGE_OPTIONS = [STAGE_START, STAGE_6M, STAGE_12M]
+_STAGE_CODE = {STAGE_START: "start", STAGE_6M: "6m", STAGE_12M: "12m"}
+_STAGE_SHORT = {"start": "Start of year", "6m": "6-month", "12m": "12-month"}
+def stage_code(label) -> str:
+    return _STAGE_CODE.get(label, "start")
 
 def seed_state():
     # Restore any plan values that Streamlit garbage-collected when a widget
@@ -103,6 +113,8 @@ def seed_state():
             st.session_state[k] = ""
     if "w_cultural_focus" not in st.session_state:
         st.session_state["w_cultural_focus"] = "Knowing"
+    if "w_stage" not in st.session_state:
+        st.session_state["w_stage"] = STAGE_START
     if "w_emp" in st.session_state and not st.session_state["w_emp"]:
         st.session_state["w_emp"] = get_staff_name() or ""
     if "w_date" in st.session_state and not st.session_state["w_date"]:
@@ -419,10 +431,50 @@ def apply_additions(parsed: dict):
     if additions.get("planning2027"):
         st.session_state["w_2027_goals"] = additions["planning2027"]
 
+# ── 6 / 12-month review: transcript → the review-box summaries per goal ────────
+def review_meeting(stage: str, baseline: dict, transcript: str, review_date: str, principles: str) -> dict:
+    period = "6-month" if stage == "6m" else "12-month"
+    want_2027 = stage == "12m"
+    system = (
+        f"You are given a staff member's PDP goals and a transcript of their {period} review conversation"
+        + (f" (held on {review_date})" if review_date else "") + ". "
+        "For each of goal1, goal2, career and wellbeing, write a concise REFLECTION summarising, strictly from "
+        "the transcript, to what extent that goal has been achieved and what (if anything) needs adjusting. "
+        "Also write 'overall_employee': a short overall employee reflection for this review (what went well, "
+        "what was challenging, what was learned). "
+        + ("Also write 'planning2027': the new goals, focus areas and aspirations discussed for next year, as "
+           "a short set of forward-looking points. " if want_2027 else "")
+        + "Ground everything in the transcript; never invent. If a section wasn't discussed, return an empty "
+        "string for it. First person, Australian English, warm and practical, 1-4 sentences each. "
+        'Return ONLY JSON: {"reflections":{"goal1":"","goal2":"","career":"","wellbeing":""},'
+        '"overall_employee":""' + (',"planning2027":""' if want_2027 else '') + '}'
+    )
+    existing = "\n".join(f"[{k}] {v if v else '(empty)'}" for k, v in baseline.items()
+                         if k in ("goal1", "goal2", "career", "wellbeing"))
+    user = "PDP GOALS:\n" + existing + "\n\nREVIEW TRANSCRIPT:\n" + transcript
+    return groq_json(system, user)
+
+def apply_review(parsed: dict, stage: str):
+    refl = parsed.get("reflections", {}) or {}
+    suffix = "r6" if stage == "6m" else "r12"
+    rmap = {"goal1": f"w_goal1_{suffix}", "goal2": f"w_goal2_{suffix}",
+            "career": f"w_career_{suffix}", "wellbeing": f"w_wb_{suffix}"}
+    for sect, wk in rmap.items():
+        if refl.get(sect):
+            st.session_state[wk] = refl[sect]
+    emp = parsed.get("overall_employee", "")
+    if emp:
+        st.session_state["w_ref_emp6" if stage == "6m" else "w_ref_emp12"] = emp
+    if stage == "12m" and parsed.get("planning2027"):
+        st.session_state["w_2027_goals"] = parsed["planning2027"]
+
 # ── Save / load / export ──────────────────────────────────────────────────────
 def collect_plan() -> dict:
     keys = FIELD_KEYS + ["w_cultural_focus"] + ADD_KEYS
     return {k: st.session_state.get(k, "") for k in keys}
+
+def current_stage_short() -> str:
+    return _STAGE_SHORT.get(stage_code(st.session_state.get("w_stage", STAGE_START)), "Start of year")
 
 def save_plan():
     payload = {
@@ -430,6 +482,7 @@ def save_plan():
         "employee_name": st.session_state.get("w_emp", ""),
         "leader_name": st.session_state.get("w_ldr", ""),
         "plan_date": st.session_state.get("w_date", ""),
+        "stage": current_stage_short(),
         "data": collect_plan(),
         "updated_at": datetime.utcnow().isoformat(),
     }
@@ -439,7 +492,7 @@ def load_my_plans() -> list:
     # Admin-only page: show every saved plan, labelled by employee, not just ones
     # whose stored staff_name matches the current login (which hid earlier saves).
     res = (supabase.table("pdp_plans")
-           .select("id, employee_name, staff_name, plan_date, updated_at")
+           .select("id, employee_name, staff_name, plan_date, stage, updated_at")
            .order("updated_at", desc=True).limit(200).execute())
     return res.data or []
 
@@ -469,6 +522,7 @@ def autosave_draft():
         supabase.table("pdp_drafts").upsert({
             "employee_name": emp,
             "leader_name": str(st.session_state.get("w_ldr", "")).strip(),
+            "stage": current_stage_short(),
             "data": collect_plan(),
             "updated_at": datetime.utcnow().isoformat(),
         }, on_conflict="employee_name,leader_name").execute()
@@ -480,7 +534,7 @@ def autosave_draft():
 def list_drafts() -> list:
     try:
         res = (supabase.table("pdp_drafts")
-               .select("id, employee_name, leader_name, updated_at")
+               .select("id, employee_name, leader_name, stage, updated_at")
                .order("updated_at", desc=True).limit(100).execute())
         return res.data or []
     except Exception:
@@ -502,8 +556,8 @@ def render_sidebar_drafts():
             return
         for d in drafts:
             emp = (d.get("employee_name") or "(no name)").strip()
-            ldr = (d.get("leader_name") or "").strip()
-            lbl = emp + (f" · {ldr}" if ldr else "") + f" · {str(d.get('updated_at',''))[:16]}"
+            stg = (d.get("stage") or "").strip()
+            lbl = emp + (f" · {stg}" if stg else "") + f" · {str(d.get('updated_at',''))[:16]}"
             if st.button(lbl, key=f"sb_draft_{d['id']}", use_container_width=True):
                 st.session_state["_load_draft_id"] = d["id"]; st.rerun()
 
@@ -527,7 +581,9 @@ def render_sidebar_pdps():
             items = sorted(groups[who], key=lambda x: str(x.get("updated_at", "")), reverse=True)
             with st.expander(f"{who} ({len(items)})"):
                 for p in items:
-                    label = f"{p.get('plan_date','') or '—'} · saved {str(p.get('updated_at',''))[:10]}"
+                    stg = (p.get("stage") or "").strip()
+                    label = (f"{stg + ' · ' if stg else ''}{p.get('plan_date','') or '—'} "
+                             f"· saved {str(p.get('updated_at',''))[:10]}")
                     if st.button(label, key=f"sb_pdp_{p['id']}", use_container_width=True):
                         st.session_state["_load_plan_id"] = p["id"]
                         st.rerun()
@@ -832,30 +888,47 @@ load_clicked = st.button("📥 Load prior PDP into the plan", use_container_widt
 if not has_prior:
     st.caption("Upload a file above to enable this.")
 
-# ---- Step 2: transcript → additions ----
-st.markdown("**Step 2 — Add the development conversation**")
+# ---- Step 2: stage + transcript ----
+st.markdown("**Step 2 — Add the conversation**")
+stcol1, stcol2 = st.columns([3, 1])
+stcol1.radio("What stage is this conversation?", STAGE_OPTIONS, key="w_stage", horizontal=True,
+             help="Start of year sets/extends the goals. A 6- or 12-month review writes progress "
+                  "summaries into that stage's review box for each goal.")
+stcol2.text_input("Date of this conversation", key="w_review_date", placeholder="DD/MM/YYYY")
+_stage = stage_code(st.session_state.get("w_stage", STAGE_START))
+
 st.text_area("Conversation transcript or notes", key="transcript", height=180,
              placeholder="Paste the development conversation transcript or notes here…")
 
 plan_has_content = any(str(st.session_state.get(wk, "")).strip() for wk in KEY_MAP.values())
 
-bc1, bc2, bc3 = st.columns([1.7, 1.7, 1.6])
-add_clicked = bc1.button("➕ Add meeting to the plan", type="primary", use_container_width=True)
+if _stage == "6m":
+    primary_label = "➕ Add 6-month review summaries"
+elif _stage == "12m":
+    primary_label = "➕ Add 12-month review summaries"
+else:
+    primary_label = "➕ Add meeting to the plan"
+
+bc1, bc2, bc3 = st.columns([1.9, 1.7, 1.4])
+add_clicked = bc1.button(primary_label, type="primary", use_container_width=True)
 fresh_label = "✨ Draft fresh (replaces plan)" if plan_has_content else "✨ Draft fresh from transcript"
 fresh_disabled = plan_has_content and not st.session_state.get("confirm_replace", False)
 fresh_clicked = bc2.button(fresh_label, use_container_width=True, disabled=fresh_disabled)
 def _load_sample_cb():
     st.session_state["transcript"] = SAMPLE
-bc3.button("Load sample transcript", use_container_width=True, on_click=_load_sample_cb)
+bc3.button("Load sample", use_container_width=True, on_click=_load_sample_cb)
 
-st.caption("**Add meeting** keeps everything already in the plan and layers the new points from the "
-           "conversation on top (flagged in amber). This is the step to use after loading a PDP.")
+if _stage == "start":
+    st.caption("**Start of year:** adds the conversation's detail onto each goal as an amber extension, "
+               "keeping everything already in the plan.")
+else:
+    _p = "6-month" if _stage == "6m" else "12-month"
+    extra = " It also fills **Planning for 2027** from the forward-looking parts." if _stage == "12m" else ""
+    st.caption(f"**{_p} review:** writes a progress summary into each goal's *{_p}* review box, "
+               f"plus the employee reflection summary.{extra}")
 if plan_has_content:
     st.checkbox("⚠️ Allow ‘Draft fresh’ to replace the loaded plan (this erases the imported content)",
                 key="confirm_replace")
-else:
-    st.caption("**Draft fresh** drafts every field from the transcript alone — use it when starting with "
-               "no prior PDP.")
 
 def _guard():
     if not GROQ_KEY:
@@ -884,12 +957,26 @@ if add_clicked and _guard():
         t_in, t_trim = trim(st.session_state["transcript"], 20000)
         if t_trim:
             st.info("The transcript was long, so it was trimmed to fit Groq's free-tier limit.")
-        with st.spinner("Reading the conversation and finding what's new…"):
-            try:
-                apply_additions(add_meeting(section_baseline(), t_in, st.session_state["principles"]))
-                st.success("Added. Each section now has an amber extension drawing detail from the meeting.")
-            except Exception as ex:
-                st.error(f"Couldn't add the meeting: {ex}. Try again or shorten the transcript.")
+        if _stage == "start":
+            with st.spinner("Reading the conversation and extending each goal…"):
+                try:
+                    apply_additions(add_meeting(section_baseline(), t_in, st.session_state["principles"]))
+                    st.success("Added. Each section now has an amber extension drawing detail from the meeting.")
+                except Exception as ex:
+                    st.error(f"Couldn't add the meeting: {ex}. Try again or shorten the transcript.")
+        else:
+            _p = "6-month" if _stage == "6m" else "12-month"
+            with st.spinner(f"Reading the {_p} review and summarising each goal…"):
+                try:
+                    apply_review(review_meeting(_stage, section_baseline(), t_in,
+                                                st.session_state.get("w_review_date", ""),
+                                                st.session_state["principles"]), _stage)
+                    msg = f"Added. Each goal's {_p} review box now has a summary from the conversation."
+                    if _stage == "12m":
+                        msg += " Planning for 2027 is filled from the forward-looking parts."
+                    st.success(msg)
+                except Exception as ex:
+                    st.error(f"Couldn't add the review: {ex}. Try again or shorten the transcript.")
 
 if fresh_clicked and _guard():
     if not st.session_state["transcript"].strip():
