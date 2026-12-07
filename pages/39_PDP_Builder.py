@@ -189,9 +189,26 @@ def extract_text(uploaded) -> str:
                             add(tc); last = tc
         return "\n".join(out)
     if name.endswith(".pdf"):
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(data))
-        return "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        # Try whichever PDF library is installed; fall back with a clear message.
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(data))
+            return "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        except ModuleNotFoundError:
+            pass
+        try:
+            from PyPDF2 import PdfReader as _R2
+            reader = _R2(io.BytesIO(data))
+            return "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        except ModuleNotFoundError:
+            pass
+        try:
+            import pdfplumber
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                return "\n".join((pg.extract_text() or "") for pg in pdf.pages)
+        except ModuleNotFoundError:
+            raise RuntimeError("PDF support isn't installed on the server. Please save the file as "
+                               "Word (.docx) and upload that instead — it reads more reliably anyway.")
     return data.decode("utf-8", errors="ignore")
 
 # ── Strip DfE template boilerplate, keep section markers + the person's answers ──
@@ -943,6 +960,76 @@ stcol1.radio("What stage is this conversation?", STAGE_OPTIONS, key="w_stage", h
 stcol2.text_input("Date of this conversation", key="w_review_date", placeholder="DD/MM/YYYY")
 _stage = stage_code(st.session_state.get("w_stage", STAGE_START))
 
+def _guard():
+    if not GROQ_KEY:
+        st.error("No Groq API key found in secrets — add GROQ_API_KEY. You can still complete the plan manually.")
+        return False
+    return True
+
+# ---- Review stages: pull the teacher's OWN written reflections from their copy ----
+if _stage in ("6m", "12m"):
+    st.markdown("**Teacher's completed PDP** — pull the reflections they wrote in")
+    tfile = st.file_uploader(
+        "Upload the PDP the teacher filled in with their review reflections (Word, PDF or text)",
+        type=["docx", "pdf", "txt", "md"], key="teacher_upl")
+    if tfile is not None:
+        try:
+            st.session_state["teacher_pdp_text"] = extract_text(tfile)
+            st.caption(f"✅ File read — {len(st.session_state['teacher_pdp_text'])} characters.")
+        except Exception as ex:
+            st.error(f"Couldn't read that file: {ex}. A .docx or .txt usually works best.")
+    _has_teacher = bool(st.session_state["teacher_pdp_text"].strip())
+    if st.button("🔍 Pull the teacher's reflections", disabled=not _has_teacher) and _guard():
+        _cl = clean_pdp_text(st.session_state["teacher_pdp_text"])
+        if len(_cl) < 30:
+            _cl = st.session_state["teacher_pdp_text"]
+        _tin, _ = trim(_cl, 18000)
+        with st.spinner("Reading the teacher's reflections…"):
+            try:
+                st.session_state["pending_teacher_refl"] = extract_teacher_reflections(_tin)
+            except Exception as ex:
+                st.error(f"Couldn't read the reflections: {ex}. Try a .docx, or shorten it.")
+
+    _pend = st.session_state.get("pending_teacher_refl")
+    if _pend:
+        _refl = _pend.get("reflections", {}) or {}
+        _labels = {"goal1": "Goal 1", "goal2": "Goal 2", "career": "Career", "wellbeing": "Wellbeing"}
+        _found = [_labels[k] for k in ("goal1", "goal2", "career", "wellbeing") if _refl.get(k)]
+        if _found or _pend.get("overall_employee"):
+            st.success("Found reflections for: " + (", ".join(_found) or "overall summary only") + ".")
+            _det = _pend.get("detected_period", "")
+            _detlbl = {"6m": "6-month", "12m": "12-month"}.get(_det, "unclear")
+            st.warning(f"⚠️ In the document these appear to be in the **{_detlbl}** box. "
+                       "Staff sometimes use the wrong box, so confirm which review they really belong to — "
+                       "your choice here is what gets used.")
+            _default = 0 if (_det == "6m" or (_det != "12m" and _stage == "6m")) else 1
+            _target = st.radio("File these reflections under:",
+                               ["6-month review", "12-month review"],
+                               index=_default, horizontal=True, key="teacher_target")
+            with st.expander("Preview what was found"):
+                for _k in ("goal1", "goal2", "career", "wellbeing"):
+                    if _refl.get(_k):
+                        st.markdown(f"**{_labels[_k]}:** {_refl[_k]}")
+                if _pend.get("overall_employee"):
+                    st.markdown(f"**Overall:** {_pend['overall_employee']}")
+            _ti1, _ti2 = st.columns([1, 3])
+            if _ti1.button("📌 Insert reflections", type="primary", key="teacher_insert"):
+                _period = "6m" if _target.startswith("6") else "12m"
+                apply_teacher_reflections(_pend, _period)
+                st.session_state["pending_teacher_refl"] = None
+                st.session_state["teacher_pdp_text"] = ""
+                st.success(f"Inserted into the {_target.lower()} boxes below.")
+                st.rerun()
+            if _ti2.button("Discard", key="teacher_discard"):
+                st.session_state["pending_teacher_refl"] = None
+                st.rerun()
+        else:
+            st.warning("No clear reflections found in that document.")
+            if st.button("OK", key="teacher_clear"):
+                st.session_state["pending_teacher_refl"] = None
+                st.rerun()
+    st.markdown("---")
+
 st.text_area("Conversation transcript or notes", key="transcript", height=180,
              placeholder="Paste the development conversation transcript or notes here…")
 
@@ -975,12 +1062,6 @@ else:
 if plan_has_content:
     st.checkbox("⚠️ Allow ‘Draft fresh’ to replace the loaded plan (this erases the imported content)",
                 key="confirm_replace")
-
-def _guard():
-    if not GROQ_KEY:
-        st.error("No Groq API key found in secrets — add GROQ_API_KEY. You can still complete the plan manually.")
-        return False
-    return True
 
 if load_clicked and _guard():
     cleaned = clean_pdp_text(st.session_state["prior_pdp_text"])
