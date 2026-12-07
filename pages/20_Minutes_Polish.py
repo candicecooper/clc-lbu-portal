@@ -205,9 +205,57 @@ def extract_text(uploaded_file) -> str:
             return "\n".join(page.get_text() for page in pdf)
         elif name.endswith(".txt"):
             return uploaded_file.read().decode("utf-8", errors="ignore")
+        elif name.endswith(".json"):
+            return _extract_text_from_json(uploaded_file.read().decode("utf-8", errors="ignore"))
     except Exception as e:
         st.warning(f"Could not read {uploaded_file.name}: {e}")
     return ""
+
+def _extract_text_from_json(raw: str) -> str:
+    """Turn an uploaded .json transcript/export into plain transcript text.
+    Handles the shapes that actually show up in practice:
+      - a single string under a common key ("transcript"/"text"/"content"/...)
+      - a list of speaker-turn dicts (Teams/Zoom/Otter-style exports), each
+        turned into a "Speaker: text" line
+      - a plain list of strings
+    Anything else is pretty-printed as JSON so nothing is silently dropped —
+    the AI steps downstream can still work from it, just less cleanly."""
+    import json as _json
+    try:
+        data = _json.loads(raw)
+    except Exception:
+        return raw  # not actually valid JSON — fall back to raw text
+
+    def flatten(obj):
+        if isinstance(obj, str):
+            return obj
+        if isinstance(obj, dict):
+            for key in ("transcript", "text", "content", "notes", "body"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val
+            for key in ("entries", "segments", "utterances", "messages", "lines", "results"):
+                if isinstance(obj.get(key), list):
+                    return flatten(obj[key])
+            return _json.dumps(obj, indent=2, ensure_ascii=False)
+        if isinstance(obj, list):
+            lines = []
+            for item in obj:
+                if isinstance(item, str):
+                    lines.append(item)
+                elif isinstance(item, dict):
+                    speaker = item.get("speaker") or item.get("name") or item.get("user") or item.get("author")
+                    text = item.get("text") or item.get("content") or item.get("message") or item.get("body")
+                    if text:
+                        lines.append(f"{speaker}: {text}" if speaker else str(text))
+                    else:
+                        lines.append(_json.dumps(item, ensure_ascii=False))
+                else:
+                    lines.append(str(item))
+            return "\n".join(lines) if lines else _json.dumps(obj, indent=2, ensure_ascii=False)
+        return str(obj)
+
+    return flatten(data)
 
 # ── SESSION STATE ─────────────────────────────────────────────
 def init():
@@ -481,8 +529,8 @@ elif st.session_state.mp_step == 2:
 
     # Upload option
     uploaded = st.file_uploader(
-        "Upload file (.docx, .pdf, or .txt)",
-        type=["docx","pdf","txt"],
+        "Upload file (.docx, .pdf, .txt, or .json)",
+        type=["docx","pdf","txt","json"],
         key="mp_upload"
     )
     if uploaded:
