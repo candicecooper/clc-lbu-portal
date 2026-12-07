@@ -125,6 +125,10 @@ def seed_state():
         st.session_state["principles"] = DEFAULT_PRINCIPLES
     if "prior_pdp_text" not in st.session_state:
         st.session_state["prior_pdp_text"] = ""
+    if "teacher_pdp_text" not in st.session_state:
+        st.session_state["teacher_pdp_text"] = ""
+    if "pending_teacher_refl" not in st.session_state:
+        st.session_state["pending_teacher_refl"] = None
     # Apply a pending saved-plan load before any widgets are instantiated
     pid = st.session_state.pop("_load_plan_id", None)
     if pid:
@@ -454,6 +458,18 @@ def review_meeting(stage: str, baseline: dict, transcript: str, review_date: str
     user = "PDP GOALS:\n" + existing + "\n\nREVIEW TRANSCRIPT:\n" + transcript
     return groq_json(system, user)
 
+def _merge_into(wk: str, text: str, tag: str = ""):
+    """Append text to a field, keeping anything already there (so a session summary
+    doesn't wipe the teacher's own reflection). Skips if the text is already present."""
+    if not text:
+        return
+    existing = str(st.session_state.get(wk, "")).strip()
+    add = (f"{tag}: {text}" if tag else text).strip()
+    if not existing:
+        st.session_state[wk] = add
+    elif text.strip() not in existing:
+        st.session_state[wk] = existing + "\n\n" + add
+
 def apply_review(parsed: dict, stage: str):
     refl = parsed.get("reflections", {}) or {}
     suffix = "r6" if stage == "6m" else "r12"
@@ -461,12 +477,42 @@ def apply_review(parsed: dict, stage: str):
             "career": f"w_career_{suffix}", "wellbeing": f"w_wb_{suffix}"}
     for sect, wk in rmap.items():
         if refl.get(sect):
-            st.session_state[wk] = refl[sect]
+            _merge_into(wk, refl[sect], tag="From the review conversation")
     emp = parsed.get("overall_employee", "")
     if emp:
-        st.session_state["w_ref_emp6" if stage == "6m" else "w_ref_emp12"] = emp
+        _merge_into("w_ref_emp6" if stage == "6m" else "w_ref_emp12", emp,
+                    tag="From the review conversation")
     if stage == "12m" and parsed.get("planning2027"):
         st.session_state["w_2027_goals"] = parsed["planning2027"]
+
+# ── Teacher's completed PDP: pull their own written reflections ────────────────
+def extract_teacher_reflections(text: str) -> dict:
+    system = (
+        "You are given the text of a staff member's Performance and Development Plan that they have filled in "
+        "with THEIR OWN review reflections. Extract, verbatim where possible (lightly tidied), the reflection "
+        "the staff member wrote for each goal and overall. Staff sometimes write in the wrong box (e.g. a "
+        "6-month reflection typed into the 12-month box), so IGNORE which box a reflection sits in — just pull "
+        "the reflection text itself. Also report 'detected_period' = your best guess of which review this is "
+        "('6m', '12m' or 'unknown') based on box labels or wording. "
+        "Use only what is in the document; if a goal has no reflection, return an empty string; never invent. "
+        'Return ONLY JSON: {"detected_period":"","reflections":{"goal1":"","goal2":"","career":"","wellbeing":""},'
+        '"overall_employee":""}'
+    )
+    return groq_json(system, "COMPLETED PDP WITH REFLECTIONS:\n\n" + text)
+
+def apply_teacher_reflections(parsed: dict, period: str):
+    """period is '6m' or '12m' — chosen/confirmed by the leader, overriding the document."""
+    refl = parsed.get("reflections", {}) or {}
+    suffix = "r6" if period == "6m" else "r12"
+    rmap = {"goal1": f"w_goal1_{suffix}", "goal2": f"w_goal2_{suffix}",
+            "career": f"w_career_{suffix}", "wellbeing": f"w_wb_{suffix}"}
+    for sect, wk in rmap.items():
+        if refl.get(sect):
+            _merge_into(wk, refl[sect], tag="Teacher's reflection")
+    emp = parsed.get("overall_employee", "")
+    if emp:
+        _merge_into("w_ref_emp6" if period == "6m" else "w_ref_emp12", emp,
+                    tag="Teacher's reflection")
 
 # ── Save / load / export ──────────────────────────────────────────────────────
 def collect_plan() -> dict:
