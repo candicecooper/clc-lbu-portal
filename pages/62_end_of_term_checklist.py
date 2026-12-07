@@ -281,6 +281,12 @@ def get_open_terms(terms=None):
 def set_term_open(term_id, is_open):
     _run(sb.table("eot_terms").update({"is_active": is_open}).eq("id", term_id))
 
+def update_term_details(term_id, instructions, meeting_details):
+    _run(sb.table("eot_terms").update({
+        "instructions": instructions,
+        "meeting_details": meeting_details,
+    }).eq("id", term_id))
+
 def create_term(label, instructions, meeting_details, copy_jobs_from_term_id=None, seed_defaults=False):
     # New terms start open for checking; existing terms are left as they are
     # (admin can close any term manually from the archive list).
@@ -679,6 +685,30 @@ elif st.session_state.eot_view == "admin":
                 default_idx = all_terms.index(open_terms[0])
             manage_label = st.selectbox("Term to manage", [t["label"] for t in all_terms], index=default_idx, key="manage_term_select")
             manage_term = next(t for t in all_terms if t["label"] == manage_label)
+
+            just_saved = st.session_state.get("eot_term_details_saved") == manage_term["label"]
+            with st.expander("✏️ Staff message & meeting details", expanded=just_saved):
+                st.caption(
+                    "This is the message staff see at the top of their checklist "
+                    "(e.g. who to hand in to and by what time). Leave a box empty to hide it."
+                )
+                edit_instr = st.text_area(
+                    "Message to staff",
+                    value=manage_term.get("instructions") or "",
+                    key=f"edit_instr_{manage_term['id']}",
+                )
+                edit_meeting = st.text_input(
+                    "End of term meeting details",
+                    value=manage_term.get("meeting_details") or "",
+                    key=f"edit_meeting_{manage_term['id']}",
+                )
+                if st.button("Save message", type="primary", key=f"save_term_details_{manage_term['id']}"):
+                    update_term_details(manage_term["id"], edit_instr.strip(), edit_meeting.strip())
+                    st.session_state["eot_term_details_saved"] = manage_term["label"]
+                    st.rerun()
+                if st.session_state.get("eot_term_details_saved") == manage_term["label"]:
+                    st.success(f"Message updated for {manage_term['label']}.")
+                    del st.session_state["eot_term_details_saved"]
 
             st.markdown("---")
             st.markdown("#### Staff")
