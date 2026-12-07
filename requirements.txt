@@ -44,3 +44,7 @@ shapely
 pyproj
 
 starlette<1.0
+groq
+python-docx
+pypdf
+
