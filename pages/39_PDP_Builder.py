@@ -930,11 +930,17 @@ st.info(
 render_sidebar_drafts()
 render_sidebar_pdps()
 
+# Flash message that survives a rerun (so success notes still show after st.rerun)
+if st.session_state.get("_flash"):
+    st.success(st.session_state.pop("_flash"))
+
 # ── Identity ──────────────────────────────────────────────────────────────────
 c1, c2, c3 = st.columns([2, 2, 1])
 c1.text_input("Employee name", key="w_emp")
 c2.text_input("Leader name", key="w_ldr")
-c3.text_input("Date", key="w_date")
+c3.text_input("Date(s)", key="w_date",
+              help="Start-of-year date. When you add a 6- or 12-month review with a date, that review's "
+                   "date is appended here automatically. You can edit this freely.")
 
 # ── Engine ────────────────────────────────────────────────────────────────────
 st.markdown("### Build the plan")
@@ -1026,7 +1032,11 @@ if _stage in ("6m", "12m"):
                 apply_teacher_reflections(_pend, _period)
                 st.session_state["pending_teacher_refl"] = None
                 st.session_state["teacher_pdp_text"] = ""
-                st.success(f"Inserted into the {_target.lower()} boxes below.")
+                _rd = str(st.session_state.get("w_review_date", "")).strip()
+                if _rd:
+                    st.session_state["_pending_review_date"] = (
+                        "6-month" if _period == "6m" else "12-month", _rd)
+                st.session_state["_flash"] = f"Teacher's reflections inserted into the {_target.lower()} boxes below."
                 st.rerun()
             if _ti2.button("Discard", key="teacher_discard"):
                 st.session_state["pending_teacher_refl"] = None
@@ -1109,7 +1119,12 @@ if add_clicked and _guard():
                     msg = f"Added. Each goal's {_p} review box now has a summary from the conversation."
                     if _stage == "12m":
                         msg += " Planning for 2027 is filled from the forward-looking parts."
-                    st.success(msg)
+                    _rd = str(st.session_state.get("w_review_date", "")).strip()
+                    if _rd:
+                        st.session_state["_pending_review_date"] = (_p, _rd)
+                        msg += f" The {_p} date was added to the plan header."
+                    st.session_state["_flash"] = msg
+                    st.rerun()
                 except Exception as ex:
                     st.error(f"Couldn't add the review: {ex}. Try again or shorten the transcript.")
 
