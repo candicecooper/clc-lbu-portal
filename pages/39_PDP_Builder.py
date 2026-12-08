@@ -81,7 +81,7 @@ FIELD_KEYS = [
     "w_wb_goal", "w_wb_actions", "w_wb_r6", "w_wb_r12",
     "w_cultural_commitment",
     "w_ref_emp6", "w_ref_ldr6", "w_ref_emp12", "w_ref_ldr12",
-    "w_2027_goals", "w_review_date",
+    "w_2027_goals", "w_review_date", "w_date_6m", "w_date_12m",
 ]
 ADD_KEYS = [wk + "__add" for wk in KEY_MAP.values()]
 # Every key whose value is part of the plan and must survive reruns
@@ -147,14 +147,12 @@ def seed_state():
                 st.session_state[k] = v
         except Exception:
             pass
-    # Append a review's date to the top-of-plan Date field before that widget renders
+    # Record a review's date into its own field before those widgets render
     pr = st.session_state.pop("_pending_review_date", None)
     if pr:
         lbl, dt = pr
-        cur = str(st.session_state.get("w_date", "")).strip()
-        tag = f"{lbl}: {dt}"
-        if dt and f"{lbl}:" not in cur:   # don't add the same review label twice
-            st.session_state["w_date"] = (cur + "  ·  " + tag) if cur else tag
+        if dt:
+            st.session_state["w_date_6m" if lbl == "6-month" else "w_date_12m"] = dt
 
 seed_state()
 
