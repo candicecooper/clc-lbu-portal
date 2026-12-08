@@ -667,7 +667,12 @@ def plan_to_markdown() -> str:
         return out
     md = ["# Performance and Development Plan\n",
           f"**Employee:** {g('w_emp','')}  ", f"**Leader:** {g('w_ldr','')}  ",
-          f"**Date:** {g('w_date','')}\n"]
+          f"**Start date:** {g('w_date','')}  "]
+    if g("w_date_6m", ""):
+        md.append(f"**6-month review date:** {g('w_date_6m','')}  ")
+    if g("w_date_12m", ""):
+        md.append(f"**12-month review date:** {g('w_date_12m','')}  ")
+    md.append("")
     for n in ("1", "2"):
         md.append(f"\n## Goal {n}\n")
         md.append(f"**Goal & purpose:** {block(f'w_goal{n}_goal')}\n")
@@ -811,8 +816,13 @@ def build_docx() -> bytes:
     gov = doc.add_paragraph(); gov.paragraph_format.space_after = Pt(4)
     _run(gov, "Government of South Australia  ·  Department for Education  ·  "
               "Cowandilla Learning Centre — LBU", size=8.5, color=GREY)
-    idt = doc.add_table(rows=3, cols=2); _tw(idt); idt.alignment = WD_TABLE_ALIGNMENT.CENTER
-    for i, (lbl, key) in enumerate([("Employee Name", "w_emp"), ("Leader Name", "w_ldr"), ("Date", "w_date")]):
+    id_rows = [("Employee Name", "w_emp"), ("Leader Name", "w_ldr"), ("Start Date", "w_date")]
+    if g("w_date_6m", ""):
+        id_rows.append(("6-Month Review Date", "w_date_6m"))
+    if g("w_date_12m", ""):
+        id_rows.append(("12-Month Review Date", "w_date_12m"))
+    idt = doc.add_table(rows=len(id_rows), cols=2); _tw(idt); idt.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for i, (lbl, key) in enumerate(id_rows):
         lc = idt.cell(i, 0); lc.width = Mm(45); _shade(lc, TEAL_PALE); _bd(lc); _mar(lc)
         _run(lc.paragraphs[0], lbl, bold=True, size=10, color=TEAL_DARK)
         vc = idt.cell(i, 1); vc.width = Mm(W_MM - 45); _bd(vc); _mar(vc)
@@ -936,9 +946,12 @@ if st.session_state.get("_flash"):
 c1, c2, c3 = st.columns([2, 2, 1])
 c1.text_input("Employee name", key="w_emp")
 c2.text_input("Leader name", key="w_ldr")
-c3.text_input("Date(s)", key="w_date",
-              help="Start-of-year date. When you add a 6- or 12-month review with a date, that review's "
-                   "date is appended here automatically. You can edit this freely.")
+c3.text_input("Start date", key="w_date")
+d1, d2 = st.columns(2)
+d1.text_input("6-month review date", key="w_date_6m", placeholder="DD/MM/YYYY",
+              help="Fills automatically when you run a 6-month review with a date, and is editable.")
+d2.text_input("12-month review date", key="w_date_12m", placeholder="DD/MM/YYYY",
+              help="Fills automatically when you run a 12-month review with a date, and is editable.")
 
 # ── Engine ────────────────────────────────────────────────────────────────────
 st.markdown("### Build the plan")
@@ -1262,14 +1275,24 @@ else:
     sc2.caption("No saved plans yet.")
 
 _fname = (st.session_state.get("w_emp", "").strip().replace(" ", "_") or "PDP")
-try:
+# Build the Word report on an explicit click so it always captures the latest edits
+# (a plain download_button bakes in the PREVIOUS run's data, dropping a date you just
+# typed or that just auto-filled).
+if sc3.button("📄 Prepare Word report", type="primary", use_container_width=True):
+    try:
+        st.session_state["_docx_bytes"] = build_docx()
+        st.session_state["_docx_ready"] = True
+    except Exception as ex:
+        st.session_state["_docx_bytes"] = None
+        st.session_state["_docx_ready"] = False
+        sc3.error(f"Word export error: {ex}")
+if st.session_state.get("_docx_bytes"):
     sc3.download_button(
-        "⬇️ Download Word", data=build_docx(),
+        "⬇️ Download Word", data=st.session_state["_docx_bytes"],
         file_name=f"PDP_{_fname}.docx",
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         use_container_width=True)
-except Exception as ex:
-    sc3.error(f"Word export error: {ex}")
+    sc3.caption("Built from the current plan — press Prepare again after more edits.")
 sc3.download_button("⬇️ Download Markdown", data=plan_to_markdown(),
                     file_name=f"PDP_{_fname}.md", mime="text/markdown", use_container_width=True)
 
