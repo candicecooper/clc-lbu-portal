@@ -281,12 +281,6 @@ def get_open_terms(terms=None):
 def set_term_open(term_id, is_open):
     _run(sb.table("eot_terms").update({"is_active": is_open}).eq("id", term_id))
 
-def update_term_details(term_id, instructions, meeting_details):
-    _run(sb.table("eot_terms").update({
-        "instructions": instructions,
-        "meeting_details": meeting_details,
-    }).eq("id", term_id))
-
 def create_term(label, instructions, meeting_details, copy_jobs_from_term_id=None, seed_defaults=False):
     # New terms start open for checking; existing terms are left as they are
     # (admin can close any term manually from the archive list).
@@ -504,10 +498,70 @@ if st.session_state.eot_view == "landing":
         go_to("staff")
 
     st.markdown("<div style='text-align:center; color:#9AA5A9; margin: 1.2rem 0 0.6rem;'>— or —</div>", unsafe_allow_html=True)
-    _, mid, _ = st.columns([1, 1, 1])
-    with mid:
+    col_a, col_b = st.columns(2)
+    with col_a:
+        if st.button("📺 Whole-staff view", use_container_width=True):
+            go_to("overview")
+    with col_b:
         if st.button("🔐 Admin", use_container_width=True):
             go_to("admin")
+
+# ---------------------------------------------------------------------------
+# Whole-staff view — read-only, no password. Designed to put on the screen
+# in a staff meeting: what is expected of each group and who is doing which
+# allocated jobs.
+# ---------------------------------------------------------------------------
+
+elif st.session_state.eot_view == "overview":
+    if st.button("⬅ Back"):
+        go_home()
+
+    if not open_terms:
+        st.info("No term is currently open for checking.")
+    else:
+        if len(open_terms) == 1:
+            ov_term = open_terms[0]
+        else:
+            ov_label = st.selectbox("Term", [t["label"] for t in open_terms], key="overview_term")
+            ov_term = next(t for t in open_terms if t["label"] == ov_label)
+
+        st.markdown(f"## {ov_term['label']} — what's expected")
+        if ov_term.get("instructions"):
+            st.info(ov_term["instructions"])
+        if ov_term.get("meeting_details"):
+            st.markdown(f"**{ov_term['meeting_details']}**")
+
+        ov_staff = get_staff()
+        teaching_names = [s["name"] for s in ov_staff if s.get("role", ROLE_TEACHING) == ROLE_TEACHING]
+        admin_names = [s["name"] for s in ov_staff if s.get("role") == ROLE_ADMIN]
+
+        def _job_group(role, names, css_class=""):
+            label = ROLE_LABELS[role]
+            st.markdown(f'<span class="eot-section-label {css_class}">{label} Jobs</span>', unsafe_allow_html=True)
+            who = ", ".join(names) if names else "No staff added yet"
+            st.markdown(f'<div class="eot-section-sub"><b>Who:</b> {who}</div>', unsafe_allow_html=True)
+            with st.container(border=True):
+                jobs = get_standard_jobs(ov_term["id"], role)
+                if not jobs:
+                    st.caption(f"No {label.lower()} jobs have been set up for this term yet.")
+                for i, j in enumerate(jobs, start=1):
+                    st.markdown(f"{i}. {j['action_text']}")
+
+        _job_group(ROLE_TEACHING, teaching_names)
+        _job_group(ROLE_ADMIN, admin_names, "allocated")
+
+        st.markdown('<span class="eot-section-label allocated">Allocated jobs</span>', unsafe_allow_html=True)
+        st.markdown('<div class="eot-section-sub">Shared jobs and who is responsible for each.</div>', unsafe_allow_html=True)
+        ov_add_jobs = get_additional_jobs(ov_term["id"])
+        ov_assignments = get_assignments(ov_term["id"])
+        with st.container(border=True):
+            if not ov_add_jobs:
+                st.caption("No allocated jobs have been set up for this term yet.")
+            for j in ov_add_jobs:
+                names = [a["eot_staff"]["name"] for a in ov_assignments.get(j["id"], []) if a.get("eot_staff")]
+                who = ", ".join(names) if names else "⚠️ Not yet allocated"
+                done = " ✅" if j["completed"] else ""
+                st.markdown(f"**{j['action_text']}**{done}  \n{who}")
 
 # ---------------------------------------------------------------------------
 # Staff view — role-specific jobs, then allocated jobs, then sign-off
@@ -685,30 +739,6 @@ elif st.session_state.eot_view == "admin":
                 default_idx = all_terms.index(open_terms[0])
             manage_label = st.selectbox("Term to manage", [t["label"] for t in all_terms], index=default_idx, key="manage_term_select")
             manage_term = next(t for t in all_terms if t["label"] == manage_label)
-
-            just_saved = st.session_state.get("eot_term_details_saved") == manage_term["label"]
-            with st.expander("✏️ Staff message & meeting details", expanded=just_saved):
-                st.caption(
-                    "This is the message staff see at the top of their checklist "
-                    "(e.g. who to hand in to and by what time). Leave a box empty to hide it."
-                )
-                edit_instr = st.text_area(
-                    "Message to staff",
-                    value=manage_term.get("instructions") or "",
-                    key=f"edit_instr_{manage_term['id']}",
-                )
-                edit_meeting = st.text_input(
-                    "End of term meeting details",
-                    value=manage_term.get("meeting_details") or "",
-                    key=f"edit_meeting_{manage_term['id']}",
-                )
-                if st.button("Save message", type="primary", key=f"save_term_details_{manage_term['id']}"):
-                    update_term_details(manage_term["id"], edit_instr.strip(), edit_meeting.strip())
-                    st.session_state["eot_term_details_saved"] = manage_term["label"]
-                    st.rerun()
-                if st.session_state.get("eot_term_details_saved") == manage_term["label"]:
-                    st.success(f"Message updated for {manage_term['label']}.")
-                    del st.session_state["eot_term_details_saved"]
 
             st.markdown("---")
             st.markdown("#### Staff")
