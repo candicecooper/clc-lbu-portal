@@ -4513,10 +4513,12 @@ def build_docx(rep):
     base.font.name = "Calibri"
     base.font.size = Pt(10.5)
 
-    def heading(text):
-        """Full-width navy header bar with white text (CLC report template style)."""
+    def heading(text, new_page=False):
+        """Full-width navy header bar with white text (CLC report template style). new_page starts it on a fresh
+        page without an extra page-break paragraph (which can leave a blank page when the page before is full)."""
         gap = doc.add_paragraph()
-        gap.paragraph_format.space_before = Pt(8)
+        gap.paragraph_format.page_break_before = new_page
+        gap.paragraph_format.space_before = Pt(0 if new_page else 8)
         gap.paragraph_format.space_after = Pt(0)
         gap.paragraph_format.keep_with_next = True
         bar = doc.add_table(rows=1, cols=1)
@@ -4561,6 +4563,25 @@ def build_docx(rep):
         shd = OxmlElement("w:shd")
         shd.set(qn("w:val"), "clear"); shd.set(qn("w:color"), "auto"); shd.set(qn("w:fill"), hex_colour.lstrip("#"))
         pPr.append(shd)
+
+    def tidy_break_paragraph():
+        """The empty paragraph Word needs after a table / before a section break is shrunk to almost nothing, so a
+        full page can't push it onto a page of its own (a blank page)."""
+        last = doc.paragraphs[-1] if doc.paragraphs else None
+        body_el = doc.element.body
+        tail = body_el[-2] if len(body_el) > 1 and body_el[-1].tag.endswith("sectPr") else body_el[-1]
+        if not tail.tag.endswith("}p"):                   # document ends in a table: add a tiny paragraph after it
+            last = doc.add_paragraph()
+        elif last is None or last.text.strip():
+            return
+        pf = last.paragraph_format
+        pf.space_before = pf.space_after = Pt(0)
+        pf.line_spacing = Pt(1)
+        pf.keep_with_next = False
+        for r_ in last.runs:
+            r_.font.size = Pt(1)
+        rPr = last._p.get_or_add_pPr()
+        mark = OxmlElement("w:rPr"); sz = OxmlElement("w:sz"); sz.set(qn("w:val"), "2"); mark.append(sz); rPr.append(mark)
 
     def keep_together(tbl, with_next_rows=True):
         """No row splits across a page and (optionally) every row stays with the next — keeps a goal card whole."""
@@ -4691,9 +4712,19 @@ def build_docx(rep):
     cp.add_run().add_picture(BytesIO(cover_png), width=Cm(21.0), height=Cm(29.55))
 
     body = doc.add_section(WD_SECTION.NEW_PAGE)
-    body.page_height, body.page_width = Cm(29.7), Cm(21.0)
-    body.left_margin = body.right_margin = Cm(1.8)
-    body.top_margin = body.bottom_margin = Cm(1.6)
+    # When the Window of Tolerance is the first section (e.g. a Modified Report), the details strip goes at the top
+    # of the landscape WoT page instead of sitting alone on a portrait page.
+    wot_first = ("regulation" in rep["sections"] and not any(
+        k in rep["sections"] for k in ("literacy", "numeracy", "hits", "restorative")))
+    if wot_first:
+        body.orientation = WD_ORIENT.LANDSCAPE
+        body.page_width, body.page_height = Cm(29.7), Cm(21.0)
+        body.left_margin = body.right_margin = Cm(1.5)
+        body.top_margin = body.bottom_margin = Cm(1.2)
+    else:
+        body.page_height, body.page_width = Cm(29.7), Cm(21.0)
+        body.left_margin = body.right_margin = Cm(1.8)
+        body.top_margin = body.bottom_margin = Cm(1.6)
     body.header_distance = body.footer_distance = Cm(1.0)
     body.footer.is_linked_to_previous = False
     body.header.is_linked_to_previous = False
@@ -4830,7 +4861,7 @@ def build_docx(rep):
         chosen_ = {h["name"]: h["elements"] for h in rep["hits"]}
         mp_ = doc.add_paragraph()
         mp_.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        mp_.add_run().add_picture(BytesIO(make_hits_matrix_png(chosen_)), width=Cm(17.2))
+        mp_.add_run().add_picture(BytesIO(make_hits_matrix_png(chosen_)), width=Cm(15.6))
         if rep["hits"]:
             cap_ = doc.add_paragraph()
             cr_ = cap_.add_run("Highlighted: the strategies and key elements that promoted positive engagement for this student.")
@@ -4901,18 +4932,20 @@ def build_docx(rep):
 
     if "regulation" in rep["sections"]:
         # ── regulation profile — landscape so the four columns fit ──
-        land = doc.add_section(WD_SECTION.NEW_PAGE)
-        land.orientation = WD_ORIENT.LANDSCAPE
-        land.page_width, land.page_height = Cm(29.7), Cm(21.0)
-        land.left_margin = land.right_margin = Cm(1.5)
-        land.top_margin = land.bottom_margin = Cm(1.2)
+        if not wot_first:                  # otherwise we're already on the landscape page, under the details strip
+            tidy_break_paragraph()
+            land = doc.add_section(WD_SECTION.NEW_PAGE)
+            land.orientation = WD_ORIENT.LANDSCAPE
+            land.page_width, land.page_height = Cm(29.7), Cm(21.0)
+            land.left_margin = land.right_margin = Cm(1.5)
+            land.top_margin = land.bottom_margin = Cm(1.2)
         heading("Regulation Profile (Window of Tolerance)")
         zones = rep["wot_zones"] or []
         if rep["wot"] and zones:
             # Pick the largest text size at which the whole table (plus the note and comments) fits on this
             # one landscape page. Rough line maths: Calibri averages ~0.0185 cm per character per point.
             col_w = [4.6, 7.4, 7.4, 7.4]                       # cm — 26.8 of the 26.9 cm between the margins
-            avail = 21.0 - 1.2 - 1.2 - 2.2                     # page − margins − header bar & gaps
+            avail = 21.0 - 1.2 - 1.2 - 2.2 - (2.6 if wot_first else 0)   # page − margins − header bar & gaps − details strip
             reg_txt = (rep["regulation"] or "").strip()
 
             def lines_for(text, width_cm, pt):
@@ -5013,6 +5046,7 @@ def build_docx(rep):
 
     if "regulation" in rep["sections"] and (any(k in rep["sections"] for k in ("smartar", "voice", "attendance", "summary"))
                                             or rep["appendices"]):
+        tidy_break_paragraph()
         port = doc.add_section(WD_SECTION.NEW_PAGE)
         port.orientation = WD_ORIENT.PORTRAIT
         port.page_width, port.page_height = Cm(21.0), Cm(29.7)
@@ -5141,9 +5175,8 @@ def build_docx(rep):
         paras(rep["summary"])
     # ── appendices: each on its own page ──
     for n_, ap in enumerate(rep["appendices"]):
-        doc.add_page_break()
         letter = chr(65 + n_) if n_ < 26 else str(n_ + 1)
-        heading(f"Appendix {letter}: {ap['title']}")
+        heading(f"Appendix {letter}: {ap['title']}", new_page=True)
         if ap.get("text", "").strip() or not ap.get("pages"):
             paras(ap.get("text", ""))
         for k_, pg in enumerate(ap.get("pages") or []):
@@ -5151,6 +5184,7 @@ def build_docx(rep):
                 doc.add_page_break()
             picture(pg, max_h_cm=22.5 if k_ or not ap.get("text") else 18.0)
 
+    tidy_break_paragraph()                 # no blank last page
     foot = sec.footer.paragraphs[0]
     foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
     fr = foot.add_run(f"{rep['type']} | Cowandilla Learning Centre LBU | {rep.get('footer_name') or rep['initials']} | "
