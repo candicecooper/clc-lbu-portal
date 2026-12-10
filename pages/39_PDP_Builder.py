@@ -608,14 +608,18 @@ def review_meeting(stage: str, baseline: dict, transcript: str, review_date: str
         + (f" (held on {review_date})" if review_date else "") + ". "
         "For each of goal1, goal2, career and wellbeing, write a concise REFLECTION summarising, strictly from "
         "the transcript, to what extent that goal has been achieved and what (if anything) needs adjusting. "
-        "Also write 'overall_employee': a short overall employee reflection for this review (what went well, "
-        "what was challenging, what was learned). "
+        "Also write 'overall_employee': a short overall EMPLOYEE reflection for this review, in the employee's "
+        "first-person voice (what went well, what was challenging, what was learned). "
+        "Also write 'overall_leader': a short LEADER summary for the leader's box — the leader's feedback on "
+        "the staff member's progress this review, written ABOUT the staff member by name where the transcript "
+        "gives it (e.g. 'Ben has made strong progress in…'), noting strengths, growth and next focus, in a "
+        "warm, affirming, professional voice. "
         + ("Also write 'planning2027': the new goals, focus areas and aspirations discussed for next year, as "
            "a short set of forward-looking points. " if want_2027 else "")
         + "Ground everything in the transcript; never invent. If a section wasn't discussed, return an empty "
-        "string for it. First person, Australian English, warm and practical, 1-4 sentences each. "
+        "string for it. Australian English, warm and practical, 2-5 sentences each. "
         'Return ONLY JSON: {"reflections":{"goal1":"","goal2":"","career":"","wellbeing":""},'
-        '"overall_employee":""' + (',"planning2027":""' if want_2027 else '') + '}'
+        '"overall_employee":"","overall_leader":""' + (',"planning2027":""' if want_2027 else '') + '}'
     )
     existing = "\n".join(f"[{k}] {v if v else '(empty)'}" for k, v in baseline.items()
                          if k in ("goal1", "goal2", "career", "wellbeing"))
@@ -646,6 +650,10 @@ def apply_review(parsed: dict, stage: str):
     if emp:
         _merge_into("w_ref_emp6" if stage == "6m" else "w_ref_emp12", emp,
                     tag="From the review conversation")
+    ldr = parsed.get("overall_leader", "")
+    if ldr:
+        _merge_into("w_ref_ldr6" if stage == "6m" else "w_ref_ldr12", ldr,
+                    tag="Drafted from the review conversation")
     if stage == "12m" and parsed.get("planning2027"):
         st.session_state["w_2027_goals"] = parsed["planning2027"]
 
@@ -1237,7 +1245,7 @@ else:
     _p = "6-month" if _stage == "6m" else "12-month"
     extra = " It also fills **Planning for 2027** from the forward-looking parts." if _stage == "12m" else ""
     st.caption(f"**{_p} review:** writes a progress summary into each goal's *{_p}* review box, "
-               f"plus the employee reflection summary.{extra}")
+               f"plus a drafted employee reflection AND a drafted leader summary.{extra}")
 if plan_has_content:
     st.checkbox("⚠️ Allow ‘Draft fresh’ to replace the loaded plan (this erases the imported content)",
                 key="confirm_replace")
@@ -1277,7 +1285,8 @@ if add_clicked and _guard():
                     apply_review(review_meeting(_stage, section_baseline(), t_in,
                                                 st.session_state.get("w_review_date", ""),
                                                 st.session_state["principles"]), _stage)
-                    msg = f"Added. Each goal's {_p} review box now has a summary from the conversation."
+                    msg = (f"Added. Each goal's {_p} review box has a summary, and the {_p} employee and "
+                           "leader summary boxes are drafted from the conversation.")
                     if _stage == "12m":
                         msg += " Planning for 2027 is filled from the forward-looking parts."
                     _rd = str(st.session_state.get("w_review_date", "")).strip()
