@@ -129,24 +129,46 @@ def seed_state():
         st.session_state["teacher_pdp_text"] = ""
     if "pending_teacher_refl" not in st.session_state:
         st.session_state["pending_teacher_refl"] = None
+    # Clear every plan field so a loaded plan fully replaces the previous one
+    def _reset_plan_fields():
+        for k in FIELD_KEYS:
+            st.session_state[k] = ""
+        for k in ADD_KEYS:
+            st.session_state[k] = ""
+        st.session_state["w_cultural_focus"] = "Knowing"
+
     # Apply a pending saved-plan load before any widgets are instantiated
     pid = st.session_state.pop("_load_plan_id", None)
     if pid:
         try:
             res = supabase.table("pdp_plans").select("data").eq("id", pid).single().execute()
-            for k, v in ((res.data or {}).get("data", {}) or {}).items():
-                st.session_state[k] = v
-        except Exception:
-            pass
+            data = (res.data or {}).get("data", {}) or {}
+            if not data:
+                st.session_state["_load_error"] = "That plan has no saved content."
+            else:
+                _reset_plan_fields()
+                for k, v in data.items():
+                    st.session_state[k] = v
+                st.session_state["_flash"] = f"Loaded plan for {st.session_state.get('w_emp','') or 'this staff member'}."
+                st.session_state["_last_draft_hash"] = None  # don't let autosave treat the load as unchanged
+        except Exception as ex:
+            st.session_state["_load_error"] = f"Couldn't load that plan: {ex}"
     # Apply a pending draft resume before any widgets are instantiated
     did = st.session_state.pop("_load_draft_id", None)
     if did:
         try:
             res = supabase.table("pdp_drafts").select("data").eq("id", did).single().execute()
-            for k, v in ((res.data or {}).get("data", {}) or {}).items():
-                st.session_state[k] = v
-        except Exception:
-            pass
+            data = (res.data or {}).get("data", {}) or {}
+            if not data:
+                st.session_state["_load_error"] = "That draft has no saved content."
+            else:
+                _reset_plan_fields()
+                for k, v in data.items():
+                    st.session_state[k] = v
+                st.session_state["_flash"] = f"Resumed draft for {st.session_state.get('w_emp','') or 'this staff member'}."
+                st.session_state["_last_draft_hash"] = None
+        except Exception as ex:
+            st.session_state["_load_error"] = f"Couldn't resume that draft: {ex}"
     # Record a review's date into its own field before those widgets render
     pr = st.session_state.pop("_pending_review_date", None)
     if pr:
@@ -195,19 +217,44 @@ def extract_text(uploaded) -> str:
                             add(tc); last = tc
         return "\n".join(out)
     if name.endswith(".pdf"):
-        # Try whichever PDF library is installed; fall back with a clear message.
-        try:
-            from pypdf import PdfReader
-            reader = PdfReader(io.BytesIO(data))
-            return "\n".join((pg.extract_text() or "") for pg in reader.pages)
-        except ModuleNotFoundError:
-            pass
-        try:
-            from PyPDF2 import PdfReader as _R2
-            reader = _R2(io.BytesIO(data))
-            return "\n".join((pg.extract_text() or "") for pg in reader.pages)
-        except ModuleNotFoundError:
-            pass
+        # The DfE PDP is a FILLABLE form: the real answers live in AcroForm fields,
+        # which page text does not include — so pull both the page text and the fields.
+        def _form_text(reader):
+            fields = None
+            for meth in ("get_fields", "getFields"):
+                fn = getattr(reader, meth, None)
+                if fn:
+                    try:
+                        fields = fn(); break
+                    except Exception:
+                        fields = None
+            if not fields:
+                return ""
+            out = []
+            for nm, fld in fields.items():
+                val = None
+                try:
+                    val = fld.get("/V") if hasattr(fld, "get") else None
+                except Exception:
+                    val = None
+                if val is None:
+                    val = getattr(fld, "value", None)
+                if val is None:
+                    continue
+                s = str(val).strip()
+                # skip blanks, digital-signature blobs and checkbox 'off' states
+                if s and not s.startswith("{") and not s.startswith("/"):
+                    out.append(f"{nm}: {s}")
+            return ("\n\n## FORM RESPONSES\n" + "\n".join(out)) if out else ""
+
+        for mod in ("pypdf", "PyPDF2"):
+            try:
+                _m = __import__(mod)
+                reader = _m.PdfReader(io.BytesIO(data))
+                pages = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+                return pages + _form_text(reader)
+            except ModuleNotFoundError:
+                continue
         try:
             import pdfplumber
             with pdfplumber.open(io.BytesIO(data)) as pdf:
@@ -267,6 +314,31 @@ def clean_pdp_text(raw: str) -> str:
         if line in seen:
             continue
         seen.add(line); kept.append(line); last_marker = None  # allow a marker to recur after content
+    return "\n".join(kept)
+
+def light_clean_pdp(raw: str) -> str:
+    """Gentler clean for AI mapping: keep ALL real content (including short answers and
+    content under headings we don't recognise), dropping only exact-duplicate lines, the
+    standard prompt questions, and the known instructional boilerplate. Marks any heading
+    we do recognise, but never relies on them — differently-laid-out templates still work."""
+    kept, seen = [], set()
+    for line in raw.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        low = line.lower().replace("’", "'").rstrip(":")
+        if low in _PDP_HEADINGS:
+            kept.append("## " + line.upper().rstrip(":"))
+            continue
+        if low in _PDP_SKIP_EXACT:
+            continue
+        if line.endswith("?") and len(line) < 140:   # a prompt question, not an answer
+            continue
+        if any(low.startswith(s) for s in _PDP_BOILER):
+            continue
+        if line in seen:
+            continue
+        seen.add(line); kept.append(line)
     return "\n".join(kept)
 
 # ── Token-budget trimming (Groq free tier = 12k tokens/min) ───────────────────
@@ -376,7 +448,22 @@ def import_pdp(prior_text: str) -> dict:
         "Word template. Lines beginning with '##' are MARKERS: section markers (GOAL 1, GOAL 2, CAREER "
         "FULFILMENT, MY WELLBEING, MY CULTURAL RESPONSIVENESS JOURNEY) and reflection markers (AT 6 MONTHS, "
         "AT 12 MONTHS). Content after a marker belongs to it; an 'AT 6 MONTHS' block belongs to the most "
-        "recent goal/section. Map the staff member's written responses into the structured fields. "
+        "recent goal/section. "
+        "IMPORTANT: this may be an OLDER or DIFFERENTLY-FORMATTED version of the template, so some section "
+        "headings may be worded differently, abbreviated, or missing entirely, and there may be MORE than two "
+        "goals. Do not rely on exact headings — read the whole document and map every piece of the staff "
+        "member's written content to the field it fits by MEANING. If there are extra goals beyond two, fold "
+        "the most important into goal1/goal2 and append any others to the end of goal2_goal so nothing is lost. "
+        "A '## FORM RESPONSES' block may list the PDF's fillable-form answers, labelled like "
+        "'P3.Feedback.6Months: ...'. Interpret these labels precisely, and let them OVERRIDE positional "
+        "guessing: P3 = Goal 1, P4 = Goal 2, P5 = Career fulfilment, P6 = My wellbeing, P7 = Cultural. "
+        "Suffix meaning — '.Goal' is that section's goal/purpose (for P7 it is cultural_commitment); "
+        "'.Feedback.6Months' is that section's 6-month reflection (goal1_6m / goal2_6m / career_6m / "
+        "wellbeing_6m); '.Feedback.12Months' is its 12-month reflection (…_12m); 'WhatDoINeedToLearn' = "
+        "learn_change; 'WhatAreMyStrengths' = strengths; 'WhatSupportDoINeed' = support; "
+        "'HowWillIMonitorChange' = monitor; 'HowWillIEvaluateImpact' = evaluate. A 'Reflection Overview' with "
+        "Employee/Leader summaries maps to ref_emp6, ref_ldr6, ref_emp12, ref_ldr12. "
+        "Map the staff member's written responses into the structured fields. "
         "Use only what is in the document; if a section has no response, leave its fields empty; never invent. "
         "Keep wording close to the original, lightly tidied. "
         "Mapping hints: content about a teaching/learning program, student outcomes or skills is a goal; "
@@ -387,10 +474,14 @@ def import_pdp(prior_text: str) -> dict:
         f"Goal/section field keys: {FIELD_KEY_LIST}. "
         "Reflection field keys: goal1_6m, goal1_12m, goal2_6m, goal2_12m, career_6m, career_12m, "
         "wellbeing_6m, wellbeing_12m. "
+        "Reflection-overview summary keys: ref_emp6, ref_ldr6, ref_emp12, ref_ldr12. "
         "Also return cultural_focus as Knowing|Doing|Being if indicated, else empty. "
         'Return ONLY JSON: {"cultural_focus":"","fields":{"<key>":""...}}'
     )
     return groq_json(system, "COMPLETED PDP DOCUMENT:\n\n" + prior_text)
+
+SUMMARY_MAP = {"ref_emp6": "w_ref_emp6", "ref_ldr6": "w_ref_ldr6",
+               "ref_emp12": "w_ref_emp12", "ref_ldr12": "w_ref_ldr12"}
 
 def apply_import(parsed: dict):
     fields = parsed.get("fields", {}) or {}
@@ -398,6 +489,9 @@ def apply_import(parsed: dict):
         if fields.get(k):
             st.session_state[wk] = fields[k]
     for k, wk in REFLECTION_MAP.items():
+        if fields.get(k):
+            st.session_state[wk] = fields[k]
+    for k, wk in SUMMARY_MAP.items():
         if fields.get(k):
             st.session_state[wk] = fields[k]
     if parsed.get("cultural_focus") in ("Knowing", "Doing", "Being"):
@@ -517,6 +611,13 @@ def extract_teacher_reflections(text: str) -> dict:
         "6-month reflection typed into the 12-month box), so IGNORE which box a reflection sits in — just pull "
         "the reflection text itself. Also report 'detected_period' = your best guess of which review this is "
         "('6m', '12m' or 'unknown') based on box labels or wording. "
+        "IMPORTANT: this may be an OLDER or DIFFERENTLY-FORMATTED version of the template — headings may be "
+        "worded differently, abbreviated or missing, and there may be more than two goals. Do not rely on exact "
+        "headings; read the whole document and capture EVERY reflection the staff member wrote, mapping each to "
+        "the goal it belongs to by meaning. If there are extra goals, append their reflections to goal2. "
+        "A '## FORM RESPONSES' block may list fillable-form answers labelled like 'P3.Feedback.6Months: ...': "
+        "P3 = Goal 1, P4 = Goal 2, P5 = Career, P6 = Wellbeing; a '.Feedback.6Months' or '.Feedback.12Months' "
+        "label IS that goal's written reflection — capture it. Let these labels override guesswork. "
         "Use only what is in the document; if a goal has no reflection, return an empty string; never invent. "
         'Return ONLY JSON: {"detected_period":"","reflections":{"goal1":"","goal2":"","career":"","wellbeing":""},'
         '"overall_employee":""}'
@@ -941,6 +1042,8 @@ render_sidebar_pdps()
 # Flash message that survives a rerun (so success notes still show after st.rerun)
 if st.session_state.get("_flash"):
     st.success(st.session_state.pop("_flash"))
+if st.session_state.get("_load_error"):
+    st.error(st.session_state.pop("_load_error"))
 
 # ── Identity ──────────────────────────────────────────────────────────────────
 c1, c2, c3 = st.columns([2, 2, 1])
@@ -1005,10 +1108,10 @@ if _stage in ("6m", "12m"):
             st.error(f"Couldn't read that file: {ex}. A .docx or .txt usually works best.")
     _has_teacher = bool(st.session_state["teacher_pdp_text"].strip())
     if st.button("🔍 Pull the teacher's reflections", disabled=not _has_teacher) and _guard():
-        _cl = clean_pdp_text(st.session_state["teacher_pdp_text"])
+        _cl = light_clean_pdp(st.session_state["teacher_pdp_text"])
         if len(_cl) < 30:
             _cl = st.session_state["teacher_pdp_text"]
-        _tin, _ = trim(_cl, 18000)
+        _tin, _ = trim(_cl, 22000)
         with st.spinner("Reading the teacher's reflections…"):
             try:
                 st.session_state["pending_teacher_refl"] = extract_teacher_reflections(_tin)
@@ -1093,10 +1196,10 @@ if plan_has_content:
                 key="confirm_replace")
 
 if load_clicked and _guard():
-    cleaned = clean_pdp_text(st.session_state["prior_pdp_text"])
+    cleaned = light_clean_pdp(st.session_state["prior_pdp_text"])
     if len(cleaned) < 30:  # cleaning stripped too much — fall back to raw text
         cleaned = st.session_state["prior_pdp_text"]
-    p_in, p_trim = trim(cleaned, 18000)
+    p_in, p_trim = trim(cleaned, 22000)
     if p_trim:
         st.info("The uploaded PDP was long, so it was trimmed to fit Groq's free-tier limit.")
     with st.spinner("Reading the uploaded PDP and filling the plan…"):
