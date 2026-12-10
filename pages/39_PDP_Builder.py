@@ -179,11 +179,48 @@ def seed_state():
 seed_state()
 
 # ── Prior PDP extraction ──────────────────────────────────────────────────────
+_OCR_MISSING = ("This looks like a scan with no text layer, and the server's OCR engine isn't available. "
+                "Either save the document as Word (.docx) or a text-based PDF, or type the key content in. "
+                "(To enable OCR, add 'pytesseract', 'Pillow' and 'PyMuPDF' to requirements and the system "
+                "package 'tesseract-ocr'.)")
+
+def _ocr_image(data: bytes) -> str:
+    try:
+        import pytesseract
+        from PIL import Image
+    except ModuleNotFoundError:
+        raise RuntimeError(_OCR_MISSING)
+    try:
+        img = Image.open(io.BytesIO(data))
+        return pytesseract.image_to_string(img)
+    except pytesseract.TesseractNotFoundError:
+        raise RuntimeError(_OCR_MISSING)
+
+def _ocr_pdf(data: bytes) -> str:
+    """OCR a scanned PDF by rasterising pages with PyMuPDF (no poppler needed)."""
+    try:
+        import pytesseract, fitz  # PyMuPDF
+        from PIL import Image
+    except ModuleNotFoundError:
+        return ""
+    out = []
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+        for page in doc:
+            pix = page.get_pixmap(dpi=200)
+            img = Image.open(io.BytesIO(pix.tobytes("png")))
+            out.append(pytesseract.image_to_string(img))
+    except Exception:
+        return ""
+    return "\n".join(out)
+
 def extract_text(uploaded) -> str:
     name = uploaded.name.lower()
     data = uploaded.read()
     if name.endswith((".txt", ".md")):
         return data.decode("utf-8", errors="ignore")
+    if name.endswith((".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")):
+        return _ocr_image(data)   # a photo or scan saved as an image
     if name.endswith(".docx"):
         from docx import Document
         from docx.table import Table
@@ -247,21 +284,31 @@ def extract_text(uploaded) -> str:
                     out.append(f"{nm}: {s}")
             return ("\n\n## FORM RESPONSES\n" + "\n".join(out)) if out else ""
 
+        combined = None
         for mod in ("pypdf", "PyPDF2"):
             try:
                 _m = __import__(mod)
                 reader = _m.PdfReader(io.BytesIO(data))
                 pages = "\n".join((pg.extract_text() or "") for pg in reader.pages)
-                return pages + _form_text(reader)
+                combined = pages + _form_text(reader)
+                break
             except ModuleNotFoundError:
                 continue
-        try:
-            import pdfplumber
-            with pdfplumber.open(io.BytesIO(data)) as pdf:
-                return "\n".join((pg.extract_text() or "") for pg in pdf.pages)
-        except ModuleNotFoundError:
-            raise RuntimeError("PDF support isn't installed on the server. Please save the file as "
-                               "Word (.docx) and upload that instead — it reads more reliably anyway.")
+        if combined is None:
+            try:
+                import pdfplumber
+                with pdfplumber.open(io.BytesIO(data)) as pdf:
+                    combined = "\n".join((pg.extract_text() or "") for pg in pdf.pages)
+            except ModuleNotFoundError:
+                combined = ""
+        # A scan has no real text layer and no form fields — fall back to OCR.
+        if len((combined or "").strip()) < 100:
+            ocr = _ocr_pdf(data)
+            if ocr.strip():
+                return ocr
+            if not (combined or "").strip():
+                raise RuntimeError(_OCR_MISSING)
+        return combined
     return data.decode("utf-8", errors="ignore")
 
 # ── Strip DfE template boilerplate, keep section markers + the person's answers ──
@@ -1065,7 +1112,7 @@ has_prior = bool(st.session_state["prior_pdp_text"].strip())
 st.markdown("**Step 1 — Start from the existing PDP** (optional)")
 up = st.file_uploader(
     "Upload the PDP drafted before the meeting (Word, PDF or text). Skip this to draft fresh from the transcript.",
-    type=["docx", "pdf", "txt", "md"])
+    type=["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "tiff", "bmp", "webp"])
 if up is not None:
     try:
         st.session_state["prior_pdp_text"] = extract_text(up)
@@ -1099,7 +1146,7 @@ if _stage in ("6m", "12m"):
     st.markdown("**Teacher's completed PDP** — pull the reflections they wrote in")
     tfile = st.file_uploader(
         "Upload the PDP the teacher filled in with their review reflections (Word, PDF or text)",
-        type=["docx", "pdf", "txt", "md"], key="teacher_upl")
+        type=["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "tiff", "bmp", "webp"], key="teacher_upl")
     if tfile is not None:
         try:
             st.session_state["teacher_pdp_text"] = extract_text(tfile)
