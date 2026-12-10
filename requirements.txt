@@ -48,3 +48,12 @@ groq
 python-docx
 pypdf
 
+# --- For reading scans / images (OCR). Optional: only needed if you want the
+#     tool to pull text from scanned PDFs or photos. These are Python packages;
+#     OCR ALSO needs the system binary 'tesseract-ocr' installed on the server
+#     (see the deploy note in chat). Without tesseract, the tool still reads
+#     Word, text-based PDFs and typed files, and shows a clear message on a scan.
+pytesseract
+Pillow
+PyMuPDF
+
