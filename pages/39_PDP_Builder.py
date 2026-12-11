@@ -129,6 +129,8 @@ def seed_state():
         st.session_state["teacher_pdp_text"] = ""
     if "pending_teacher_refl" not in st.session_state:
         st.session_state["pending_teacher_refl"] = None
+    if "pending_teacher_baseline" not in st.session_state:
+        st.session_state["pending_teacher_baseline"] = None
     # Clear every plan field so a loaded plan fully replaces the previous one
     def _reset_plan_fields():
         for k in FIELD_KEYS:
@@ -401,37 +403,61 @@ def trim(text: str, max_chars: int):
 # Groq moved the Llama models to Enterprise-only, so the free tier now uses the
 # OpenAI open-source models. The larger one is tried first, the smaller as fallback.
 GROQ_MODELS = [
-    ("openai/gpt-oss-120b", 2500, 24000),
-    ("openai/gpt-oss-20b", 1800, 14000),
+    ("openai/gpt-oss-120b", 4000, 24000),
+    ("openai/gpt-oss-20b", 3000, 14000),
 ]
+
+def _groq_create(client, model, max_tok, system, user, json_mode):
+    kwargs = dict(
+        model=model,
+        max_tokens=max_tok,
+        temperature=0.2,
+        messages=[{"role": "system", "content": system},
+                  {"role": "user", "content": user}],
+    )
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    # gpt-oss are reasoning models: keep the thinking short so the completion budget is
+    # spent on the JSON answer, not on reasoning (which otherwise leaves the output empty
+    # and makes Groq reject it with json_validate_failed).
+    try:
+        return client.chat.completions.create(reasoning_effort="low", **kwargs)
+    except TypeError:
+        return client.chat.completions.create(**kwargs)
+
+def _parse_json(txt: str) -> dict:
+    txt = (txt or "").strip().replace("```json", "").replace("```", "").strip()
+    s, e = txt.find("{"), txt.rfind("}")
+    if s == -1 or e == -1:
+        raise ValueError("no JSON object in model output")
+    return json.loads(txt[s:e + 1])
+
+_GROQ_SKIP = ("rate_limit", "429", "413", "request too large", "tokens per",
+              "model_not_found", "does not exist", "do not have access",
+              "404", "decommission")
 
 def groq_json(system: str, user: str) -> dict:
     from groq import Groq
     client = Groq(api_key=GROQ_KEY)
     last_err = None
-    for model, max_tok, char_budget in GROQ_MODELS:
-        u, _ = trim(user, char_budget)
-        try:
-            resp = client.chat.completions.create(
-                model=model,
-                max_tokens=max_tok,
-                temperature=0.3,
-                response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": u}],
-            )
-            txt = (resp.choices[0].message.content or "").strip()
-            txt = txt.replace("```json", "").replace("```", "").strip()
-            s, e = txt.find("{"), txt.rfind("}")
-            return json.loads(txt[s:e + 1])
-        except Exception as ex:
-            last_err = ex
-            msg = str(ex).lower()
-            if any(t in msg for t in ("rate_limit", "429", "413", "request too large", "tokens per",
-                                       "model_not_found", "does not exist", "do not have access",
-                                       "404", "decommission")):
-                continue  # limit/availability issue on this model — try the next one
-            raise
+    # Pass 1 uses strict JSON mode; pass 2 drops it and we extract the JSON ourselves,
+    # which sidesteps Groq's server-side json_validate_failed on truncated/empty output.
+    for json_mode in (True, False):
+        for model, max_tok, char_budget in GROQ_MODELS:
+            u, _ = trim(user, char_budget)
+            try:
+                resp = _groq_create(client, model, max_tok, system, u, json_mode)
+                return _parse_json(resp.choices[0].message.content)
+            except Exception as ex:
+                last_err = ex
+                msg = str(ex).lower()
+                recoverable = (any(t in msg for t in _GROQ_SKIP)
+                               or "json_validate" in msg or "validate json" in msg
+                               or "failed_generation" in msg
+                               or isinstance(ex, (json.JSONDecodeError, ValueError)))
+                if recoverable:
+                    continue  # limit / availability / parse issue — try next model or mode
+                raise
     raise last_err
 
 # ── Fresh draft from transcript only ──────────────────────────────────────────
@@ -692,6 +718,45 @@ def apply_teacher_reflections(parsed: dict, period: str):
     if emp:
         _merge_into("w_ref_emp6" if period == "6m" else "w_ref_emp12", emp,
                     tag="Teacher's reflection")
+
+# ── Backfill missing goals/sections from an upload (for a missed start-of-year) ─
+_BASELINE_GROUPS = {
+    "goal1": ("Goal 1", ["goal1_goal", "goal1_strengths", "goal1_learn_change",
+                         "goal1_support", "goal1_monitor", "goal1_evaluate"]),
+    "goal2": ("Goal 2", ["goal2_goal", "goal2_strengths", "goal2_learn_change",
+                         "goal2_support", "goal2_monitor", "goal2_evaluate"]),
+    "career": ("Career fulfilment", ["career_goal", "career_actions"]),
+    "wellbeing": ("Wellbeing", ["wellbeing_goal", "wellbeing_actions"]),
+    "cultural": ("Cultural journey", ["cultural_commitment"]),
+}
+
+def baseline_missing() -> bool:
+    """True if any core goal/section has no content yet in the plan — i.e. the
+    start-of-year goals never got entered and should be pulled from the upload."""
+    core = ["w_goal1_goal", "w_goal2_goal", "w_career_goal", "w_wb_goal", "w_cultural_commitment"]
+    return any(not str(st.session_state.get(k, "")).strip() for k in core)
+
+def fill_empty_baseline(parsed: dict, apply: bool = True) -> list:
+    """Fill ONLY baseline fields that are currently empty, from an imported PDP —
+    never overwrites anything already in the plan. With apply=False it reports what
+    WOULD be filled without changing anything. Returns the section labels touched."""
+    fields = parsed.get("fields", {}) or {}
+    done = []
+    for sect, (label, keys) in _BASELINE_GROUPS.items():
+        filled = False
+        for k in keys:
+            wk = KEY_MAP[k]
+            if fields.get(k) and not str(st.session_state.get(wk, "")).strip():
+                if apply:
+                    st.session_state[wk] = fields[k]
+                filled = True
+        if filled:
+            done.append(label)
+    if (parsed.get("cultural_focus") in ("Knowing", "Doing", "Being")
+            and not st.session_state.get("w_cultural_focus")):
+        if apply:
+            st.session_state["w_cultural_focus"] = parsed["cultural_focus"]
+    return done
 
 # ── Save / load / export ──────────────────────────────────────────────────────
 def collect_plan() -> dict:
@@ -1172,8 +1237,19 @@ if _stage in ("6m", "12m"):
                 st.session_state["pending_teacher_refl"] = extract_teacher_reflections(_tin)
             except Exception as ex:
                 st.error(f"Couldn't read the reflections: {ex}. Try a .docx, or shorten it.")
+        # If the plan has no goals yet (e.g. the start-of-year entry was missed), also
+        # pull the goals/sections from this same upload so they can be backfilled.
+        st.session_state["pending_teacher_baseline"] = None
+        if baseline_missing():
+            with st.spinner("Checking for goals missing from the plan…"):
+                try:
+                    st.session_state["pending_teacher_baseline"] = import_pdp(_tin)
+                except Exception:
+                    st.session_state["pending_teacher_baseline"] = None
 
     _pend = st.session_state.get("pending_teacher_refl")
+    _base = st.session_state.get("pending_teacher_baseline")
+    _base_labels = fill_empty_baseline(_base, apply=False) if _base else []
     if _pend:
         _refl = _pend.get("reflections", {}) or {}
         _labels = {"goal1": "Goal 1", "goal2": "Goal 2", "career": "Career", "wellbeing": "Wellbeing"}
@@ -1195,25 +1271,51 @@ if _stage in ("6m", "12m"):
                         st.markdown(f"**{_labels[_k]}:** {_refl[_k]}")
                 if _pend.get("overall_employee"):
                     st.markdown(f"**Overall:** {_pend['overall_employee']}")
+            if _base_labels:
+                st.info("These sections are missing from the plan and will also be pulled in from "
+                        "this upload when you insert: " + ", ".join(_base_labels) + ".")
             _ti1, _ti2 = st.columns([1, 3])
             if _ti1.button("📌 Insert reflections", type="primary", key="teacher_insert"):
                 _period = "6m" if _target.startswith("6") else "12m"
                 apply_teacher_reflections(_pend, _period)
+                _back = fill_empty_baseline(_base) if _base else []
                 st.session_state["pending_teacher_refl"] = None
+                st.session_state["pending_teacher_baseline"] = None
                 st.session_state["teacher_pdp_text"] = ""
                 _rd = str(st.session_state.get("w_review_date", "")).strip()
                 if _rd:
                     st.session_state["_pending_review_date"] = (
                         "6-month" if _period == "6m" else "12-month", _rd)
-                st.session_state["_flash"] = f"Teacher's reflections inserted into the {_target.lower()} boxes below."
+                _msg = f"Teacher's reflections inserted into the {_target.lower()} boxes below."
+                if _back:
+                    _msg += " Also pulled in the missing " + ", ".join(_back) + " content from the upload."
+                st.session_state["_flash"] = _msg
                 st.rerun()
             if _ti2.button("Discard", key="teacher_discard"):
                 st.session_state["pending_teacher_refl"] = None
+                st.session_state["pending_teacher_baseline"] = None
+                st.rerun()
+        elif _base_labels:
+            st.warning("No review reflections found, but these goals/sections are missing from the plan "
+                       "and can be pulled in from this upload: " + ", ".join(_base_labels) + ".")
+            _bi1, _bi2 = st.columns([1, 3])
+            if _bi1.button("📥 Pull in the missing goals", type="primary", key="teacher_base_insert"):
+                _back = fill_empty_baseline(_base)
+                st.session_state["pending_teacher_refl"] = None
+                st.session_state["pending_teacher_baseline"] = None
+                st.session_state["teacher_pdp_text"] = ""
+                st.session_state["_flash"] = "Pulled in the missing " + ", ".join(_back) + \
+                    " content from the upload. Review it, then add the review conversation."
+                st.rerun()
+            if _bi2.button("Discard", key="teacher_base_discard"):
+                st.session_state["pending_teacher_refl"] = None
+                st.session_state["pending_teacher_baseline"] = None
                 st.rerun()
         else:
             st.warning("No clear reflections found in that document.")
             if st.button("OK", key="teacher_clear"):
                 st.session_state["pending_teacher_refl"] = None
+                st.session_state["pending_teacher_baseline"] = None
                 st.rerun()
     st.markdown("---")
 
